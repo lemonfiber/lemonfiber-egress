@@ -1,0 +1,24 @@
+# AGENTS.md — lemonfiber-egress
+
+> **Start at the roadmap and board on [lemonfiber.app](https://lemonfiber.app),
+> rendered from the report of where every unreleased version stands. Then the
+> rules** every repository shares:
+> [working in the repositories](https://github.com/lemonfiber/spec/blob/main/50-governance/working-in-the-repositories.md)
+> and [the rules for agents](https://github.com/lemonfiber/spec/blob/main/50-governance/ai-contributors.md).
+> This file holds only what is true of this repository.
+
+## What this repo is
+
+The egress: the container lemonfiber writes beside a service that has no route off the host, carrying it to the hosts outside the machine its manifest names and nowhere else. One Rust binary crate and one distroless image carrying it. See the spec:
+[`30-repos/lemonfiber-egress.md`](https://github.com/lemonfiber/spec/blob/main/30-repos/lemonfiber-egress.md).
+
+## The one rule you cannot break here
+
+**The egress carries only what it was handed.** It opens nothing but a tunnel to port 443 of a host `EGRESS_HOSTS` names, matched exactly, and refuses every other request without opening a connection. It refuses to start where it is handed no host or anything that is not a lowercase host name. It never reads what it carries: the service behind it runs its own TLS through the tunnel. A listed host is resolved first and refused where any address it stands for is not out on the internet, as the core's `lemonfiber-outward` classes it, and the tunnel connects to the addresses that check passed, never to the name. A request that reaches any other host, port or address, or that it answers itself, is a defect however it is reached.
+
+## Code standards (enforced)
+
+- `unsafe` is **forbidden**. No `unwrap`/`expect`/`panic`/`todo` in non-test code.
+- **No lint suppressions in `src/`**: change the code or the rule, never `#[allow]`.
+- The hosts are lemonfiber's to hand over, from the manifest of the service it carries. Nothing here names a host.
+- Every line outside `main.rs` is covered by a test.
