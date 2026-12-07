@@ -1,0 +1,14 @@
+# What this repository implements, one row per requirement (OPS-R74).
+#
+# `done` means the requirement is met in full by what is here, `partial` that this
+# repository holds its part and the rest lives elsewhere, `open` that nothing here
+# meets it yet. The release gate and the no-stubs gate read this file; a pull request
+# that changes whether a requirement is met changes its row.
+#
+# The egress answers only tunnels to the hosts it is handed. Writing it beside a service
+# declaring `egress`, computing the hosts it is handed and keeping that service off every
+# route off the host are the core's.
+
+requirement = [
+  { id = "ARCH-R496", state = "partial", evidence = ["src/hosts.rs", "src/tunnel.rs", "src/hosts/tests.rs::anything_but_a_lowercase_host_name_of_two_labels_is_refused_by_name", "src/hosts/tests.rs::no_hosts_to_carry_to_is_refused", "src/tunnel/tests.rs::only_a_tunnel_to_a_listed_hosts_port_443_named_exactly_is_carried", "src/tunnel/tests.rs::a_tunnel_anywhere_else_or_any_other_request_is_refused_and_carried_nowhere", "src/tunnel/tests.rs::a_tunnel_to_a_listed_host_carries_what_is_sent_both_ways_and_reads_none_of_it", "src/tunnel/tests.rs::a_host_standing_for_an_address_inside_the_machine_or_its_network_is_refused", "src/tunnel/tests.rs::a_host_standing_for_an_address_inside_beside_one_outside_is_refused_whichever_comes_first", "src/tunnel/tests.rs::a_tunnel_to_a_listed_host_standing_for_an_address_inside_is_refused_saying_why_and_carried_nowhere", ".github/workflows/build.yml"] },
+]

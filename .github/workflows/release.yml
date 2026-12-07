@@ -1,0 +1,27 @@
+# Publish the egress image from every commit on main and from each tag the release
+# train cuts, through spec's shared `rust-service-release` (OPS-R90, OPS-R98). No plugin
+# declares the egress, so it holds no plugin.toml: `pins: bundle` has each publish move
+# the bundle's own `[egress]` table in lemonfiber-plugins through `bundle-image-pin`
+# (ARCH-R498). The service id is this repository's name without `lemonfiber-`.
+name: release
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  release:
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    uses: lemonfiber/spec/.github/workflows/rust-service-release.yml@f6ede746d871a085c475eb8bba41719a78fe4cab # v1.0.189
+    with:
+      pins: bundle
+    secrets:
+      RELEASE_APP_KEY: ${{ secrets.RELEASE_APP_KEY }}
