@@ -5,6 +5,7 @@ use tokio::net::TcpListener;
 
 use super::answered;
 use crate::hosts::Hosts;
+use crate::machine::Machine;
 use crate::tunnel::{serve, Carrying, Direct};
 
 #[tokio::test]
@@ -18,8 +19,12 @@ async fn an_egress_answering_its_refusal_is_up() {
     let Ok(hosts) = Hosts::read(Some("plex.tv")) else {
         return;
     };
+    let Ok(machine) = Machine::read(Some("192.0.2.1")) else {
+        return;
+    };
     let carrying = Carrying {
         hosts: Arc::new(hosts),
+        machine: Arc::new(machine),
         resolver: Arc::new(lemonfiber_outward::resolve::Lookup),
         connecting: Arc::new(Direct),
     };
