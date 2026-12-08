@@ -1,13 +1,15 @@
 //! The egress: it carries one service of the stack to the hosts it was handed, and holds
 //! nothing.
 //!
-//! Run with no arguments, it reads the hosts from `EGRESS_HOSTS` and carries tunnels to
-//! their port 443 until it cannot, refusing to start where they cannot be read. Run as
+//! Run with no arguments, it reads the hosts from `EGRESS_HOSTS` and the engine's host's
+//! own addresses from `EGRESS_HOST_ADDRESSES`, and carries tunnels to the hosts' port 443
+//! until it cannot, refusing to start where either cannot be read. Run as
 //! `egress health`, it asks the egress in its own container whether it answers. Run as
 //! `egress version`, it prints its name and version.
 
 mod health;
 mod hosts;
+mod machine;
 mod tunnel;
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -43,8 +45,9 @@ async fn main() -> ExitCode {
     }
 }
 
-/// Carry tunnels to the hosts `EGRESS_HOSTS` names until a connection cannot be taken;
-/// a failure, since it serves for as long as it runs.
+/// Carry tunnels to the hosts `EGRESS_HOSTS` names, refusing the addresses
+/// `EGRESS_HOST_ADDRESSES` names, until a connection cannot be taken; a failure, since it
+/// serves for as long as it runs.
 async fn carry() -> ExitCode {
     let handed = std::env::var(hosts::VARIABLE).ok();
     let hosts = match hosts::Hosts::read(handed.as_deref()) {
@@ -54,8 +57,17 @@ async fn carry() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let held = std::env::var(machine::VARIABLE).ok();
+    let machine = match machine::Machine::read(held.as_deref()) {
+        Ok(machine) => machine,
+        Err(why) => {
+            eprintln!("egress: {why}");
+            return ExitCode::FAILURE;
+        }
+    };
     let carrying = tunnel::Carrying {
         hosts: Arc::new(hosts),
+        machine: Arc::new(machine),
         resolver: Arc::new(lemonfiber_outward::resolve::Lookup),
         connecting: Arc::new(tunnel::Direct),
     };

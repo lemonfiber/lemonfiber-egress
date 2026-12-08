@@ -92,14 +92,14 @@ jobs:
             "egress "*) ;;
             *) echo "::error::the image answered '${said}' when asked its version"; exit 1 ;;
           esac
-      - name: Refuses to start handed no host, or something that is not one
+      - name: Refuses to start handed no host or no host address, or something that is not one
         run: |
           set -euo pipefail
           for handed in unset "" "localhost" "10.0.0.1" "Plex.tv"; do
             if [ "$handed" = unset ]; then
-              set -- egress:check
+              set -- -e EGRESS_HOST_ADDRESSES=192.0.2.1 egress:check
             else
-              set -- -e "EGRESS_HOSTS=${handed}" egress:check
+              set -- -e "EGRESS_HOSTS=${handed}" -e EGRESS_HOST_ADDRESSES=192.0.2.1 egress:check
             fi
             code=0
             docker run --rm --network none --read-only --cap-drop ALL "$@" || code=$?
@@ -108,12 +108,27 @@ jobs:
               exit 1
             fi
           done
+          for held in unset "" "host.example" "192.0.2.1/24"; do
+            if [ "$held" = unset ]; then
+              set -- -e EGRESS_HOSTS=example.com egress:check
+            else
+              set -- -e EGRESS_HOSTS=example.com -e "EGRESS_HOST_ADDRESSES=${held}" egress:check
+            fi
+            code=0
+            docker run --rm --network none --read-only --cap-drop ALL "$@" || code=$?
+            if [ "$code" -eq 0 ]; then
+              echo "::error::handed host addresses '${held}', the egress started rather than refusing"
+              exit 1
+            fi
+          done
       - name: Answers its health, tunnels to a listed host and refuses everything else
         run: |
           set -euo pipefail
           docker run -d --name egress-check --read-only --cap-drop ALL \
             --security-opt no-new-privileges --add-host inside.example.com:172.17.0.1 \
-            -e EGRESS_HOSTS=example.com,inside.example.com egress:check
+            --add-host home.example.com:1.1.1.1 \
+            -e EGRESS_HOSTS=example.com,inside.example.com,home.example.com \
+            -e EGRESS_HOST_ADDRESSES=1.1.1.1 egress:check
           healthy=no
           for _ in $(seq 1 20); do
             if docker exec egress-check /egress health; then
@@ -141,6 +156,11 @@ jobs:
           inside=$(curl -sS -o /dev/null -w '%{http_connect}' --proxy "${at}:3128" https://inside.example.com/ 2>/dev/null || true)
           if [ "$inside" != 403 ]; then
             echo "::error::a tunnel to a listed host standing for the engine's host gateway answered ${inside}, not 403"
+            exit 1
+          fi
+          home=$(curl -sS -o /dev/null -w '%{http_connect}' --proxy "${at}:3128" https://home.example.com/ 2>/dev/null || true)
+          if [ "$home" != 403 ]; then
+            echo "::error::a tunnel to a listed host standing for an address of the engine's host answered ${home}, not 403"
             exit 1
           fi
           plain=$(curl -sS -o /dev/null -w '%{http_code}' --proxy "${at}:3128" example.com/ || true)

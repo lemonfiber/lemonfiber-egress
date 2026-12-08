@@ -14,7 +14,7 @@ The egress: the container lemonfiber writes beside a service that has no route o
 
 ## The one rule you cannot break here
 
-**The egress carries only what it was handed.** It opens nothing but a tunnel to port 443 of a host `EGRESS_HOSTS` names, matched exactly, and refuses every other request without opening a connection. It refuses to start where it is handed no host or anything that is not a lowercase host name. It never reads what it carries: the service behind it runs its own TLS through the tunnel. A listed host is resolved first and refused where any address it stands for is not out on the internet, as the core's `lemonfiber-outward` classes it, and the tunnel connects to the addresses that check passed, never to the name. A request that reaches any other host, port or address, or that it answers itself, is a defect however it is reached.
+**The egress carries only what it was handed.** It opens nothing but a tunnel to port 443 of a host `EGRESS_HOSTS` names, matched exactly, and refuses every other request without opening a connection. It refuses to start where it is handed no host or anything that is not a lowercase host name, or no address of the engine's host or anything that is not an address. It never reads what it carries: the service behind it runs its own TLS through the tunnel. A listed host is resolved first and refused where any address it stands for is not out on the internet, as the core's `lemonfiber-outward` classes it, or where any is an address of the engine's host it was handed, and the tunnel connects to the addresses that check passed, never to the name. A request that reaches any other host, port or address, or that it answers itself, is a defect however it is reached.
 
 ## Code standards (enforced)
 
