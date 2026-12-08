@@ -37,7 +37,7 @@ ones lemonfiber's own check on a name refuses, read from the core's
 
 | | |
 | --- | --- |
-| Settings | `EGRESS_HOSTS`: the hosts it carries to, separated by commas, each a lowercase host name of two labels or more. Required: the egress refuses to start without one, or with anything that is not such a name |
+| Settings | `EGRESS_HOSTS`: the hosts it carries to, separated by commas, each a lowercase host name of two labels or more. `EGRESS_HOST_ADDRESSES`: the addresses of the engine's host, separated by commas, none of which a tunnel is carried to. Both required: the egress refuses to start without either, or with anything that is not such a name or an address |
 | Privilege | None. It runs as a non-root user with every capability dropped and a read-only root |
 | Networks | A network of its own that reaches off the host, and one it shares with the service it carries alone |
 | Health check | `egress health`, which asks the egress in its own container and counts its refusal as the answer |

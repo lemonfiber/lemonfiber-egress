@@ -11,10 +11,12 @@
 //! address it stands for is not out on the internet, as the core's `lemonfiber-outward`
 //! classes addresses: the name is somebody else's to answer for, and an answer naming this
 //! machine or the network it sits on would carry the service inside. The tunnel connects to
-//! the addresses that check passed, never to the name, so the name is not asked again.
+//! the addresses that check passed, never to the name, so the name is not asked again. A
+//! host standing for an address of the engine's host is refused the same way, since an
+//! address the host took on the internet is out there as far as any range says.
 
 use std::future::Future;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
@@ -26,6 +28,7 @@ use lemonfiber_outward::{outward, Inward};
 use lemonfiber_ports::resolve::Resolver;
 
 use crate::hosts::{Hosts, PORT as REACHED};
+use crate::machine::Machine;
 
 /// Where the egress listens inside its container, which only the service it carries
 /// reaches.
@@ -112,6 +115,15 @@ impl Connecting for Direct {
     }
 }
 
+/// What a tunnel to a listed host standing for `address`, one of the engine's host's own,
+/// is answered with.
+pub(crate) fn at_home(host: &str, address: IpAddr) -> Vec<u8> {
+    answered(
+        "403 Forbidden",
+        &format!("{host} stands for {address}, an address of this machine's host"),
+    )
+}
+
 /// What a tunnel to a listed host is answered with where it is not opened, and why, said
 /// in the answer's body.
 pub(crate) fn declined(host: &str, why: &Inward) -> Vec<u8> {
@@ -128,6 +140,11 @@ pub(crate) fn declined(host: &str, why: &Inward) -> Vec<u8> {
             ("502 Bad Gateway", format!("{host} stands for no address"))
         }
     };
+    answered(status, &said)
+}
+
+/// An answer of `status` saying `said` in its body, closing the connection.
+fn answered(status: &str, said: &str) -> Vec<u8> {
     format!(
         "HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{said}",
         said.len()
@@ -155,6 +172,8 @@ impl Accepting for TcpListener {
 pub(crate) struct Carrying {
     /// The hosts a tunnel may be opened to.
     pub(crate) hosts: Arc<Hosts>,
+    /// The engine's host's own addresses, which no tunnel is opened to.
+    pub(crate) machine: Arc<Machine>,
     /// What says which addresses each host stands for.
     pub(crate) resolver: Arc<dyn Resolver>,
     /// What connects a tunnel to the addresses its host was checked against.
@@ -221,6 +240,15 @@ async fn carried(mut stream: TcpStream, carrying: &Carrying) {
                     return;
                 }
             };
+            if let Some(own) = addresses
+                .iter()
+                .map(SocketAddr::ip)
+                .find(|address| carrying.machine.holds(*address))
+            {
+                eprintln!("egress: refused {host}, which stands for {own}, the host's own");
+                let _ = stream.write_all(&at_home(&host, own)).await;
+                return;
+            }
             let Ok(mut upstream) = carrying.connecting.connected(&addresses).await else {
                 let _ = stream.write_all(UNREACHED).await;
                 return;

@@ -10,13 +10,19 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 use super::{
-    asked, declined, reached, serve, serve_at, Accepting, Asked, Carrying, Connecting, Direct,
-    OPENED,
+    asked, at_home, declined, reached, serve, serve_at, Accepting, Asked, Carrying, Connecting,
+    Direct, OPENED,
 };
 use crate::hosts::Hosts;
+use crate::machine::Machine;
 
 fn listed() -> Hosts {
     Hosts::read(Some("api.themoviedb.org,plex.tv")).unwrap_or_else(|_| unreachable!())
+}
+
+/// The engine's host, at an address out on the internet.
+fn machine() -> Arc<Machine> {
+    Arc::new(Machine::read(Some("203.0.114.7,8.8.4.4")).unwrap_or_else(|_| unreachable!()))
 }
 
 #[test]
@@ -257,6 +263,7 @@ async fn egress_resolving(
     let at = egress.local_addr().ok()?;
     let carrying = Carrying {
         hosts: Arc::new(listed()),
+        machine: machine(),
         resolver,
         connecting: standing.clone(),
     };
@@ -389,6 +396,48 @@ async fn a_tunnel_to_a_listed_host_standing_for_an_address_inside_is_refused_say
 }
 
 #[tokio::test]
+async fn a_tunnel_to_a_listed_host_standing_for_an_address_of_the_engines_host_is_refused_saying_so_and_carried_nowhere(
+) {
+    for answer in [
+        &["8.8.4.4"][..],
+        &["1.1.1.1", "8.8.4.4"],
+        &["::ffff:8.8.4.4"],
+    ] {
+        let served = egress_resolving(Answering::standing_for(answer)).await;
+        assert!(served.is_some());
+        let Some((at, upstream, standing)) = served else {
+            return;
+        };
+
+        let answered = answer_to(at, b"CONNECT plex.tv:443 HTTP/1.1\r\n\r\n").await;
+
+        assert!(answered.starts_with(b"HTTP/1.1 403"), "{answer:?}");
+        assert!(
+            String::from_utf8_lossy(&answered).ends_with("an address of this machine's host"),
+            "{answer:?}"
+        );
+        let accepted =
+            tokio::time::timeout(std::time::Duration::from_millis(200), upstream.accept()).await;
+        assert!(accepted.is_err(), "{answer:?}");
+        assert!(standing.handed().is_empty(), "{answer:?}");
+    }
+}
+
+#[test]
+fn a_tunnel_to_the_engines_host_is_answered_forbidden_naming_the_address() {
+    let address: IpAddr = "8.8.4.4".parse().unwrap_or_else(|_| unreachable!());
+    let said = "plex.tv stands for 8.8.4.4, an address of this machine's host";
+
+    assert_eq!(
+        String::from_utf8(at_home("plex.tv", address)).unwrap_or_default(),
+        format!(
+            "HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{said}",
+            said.len()
+        )
+    );
+}
+
+#[tokio::test]
 async fn a_tunnel_to_a_listed_host_that_cannot_be_resolved_is_answered_bad_gateway_saying_why() {
     let served = egress_resolving(Answering::failing("no such host")).await;
     assert!(served.is_some());
@@ -432,6 +481,7 @@ async fn a_tunnel_to_a_host_that_does_not_answer_is_answered_bad_gateway() {
     };
     let carrying = Carrying {
         hosts: Arc::new(listed()),
+        machine: machine(),
         resolver: Answering::standing_for(&["1.1.1.1"]),
         connecting: Standing::at(nobody),
     };
@@ -476,6 +526,7 @@ impl Accepting for Failing {
 fn carrying_outside() -> Carrying {
     Carrying {
         hosts: Arc::new(listed()),
+        machine: machine(),
         resolver: Answering::standing_for(&["1.1.1.1"]),
         connecting: Arc::new(Direct),
     }
