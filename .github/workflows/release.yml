@@ -20,7 +20,7 @@ jobs:
       packages: write
       id-token: write
       attestations: write
-    uses: lemonfiber/spec/.github/workflows/rust-service-release.yml@d9ecae6ee4fbc20850c8343c6fbfcf5e96622692 # v1.0.220
+    uses: lemonfiber/spec/.github/workflows/rust-service-release.yml@148e3e1bde648f2af987d02f1a4b1741e6c835dd # v1.0.223
     with:
       pins: bundle
     secrets:
