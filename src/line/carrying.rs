@@ -30,7 +30,7 @@ use tokio_rustls::TlsAcceptor;
 use crate::line::arriving::Arriving;
 use crate::line::asking::{Asker, Asking, Begun};
 use crate::line::limits::{
-    FIELDS, HELD_ENCRYPTED, IDLE, LONG, LONGEST_HEAD, PATIENCE, SILENT, TURN, UNREAD,
+    FIELDS, HELD_ENCRYPTED, IDLE, LONG, LONGEST_HEAD, PATIENCE, SILENT, STALLED, TURN, UNREAD,
 };
 use crate::line::places::{Place, Places, Share, Turn};
 use crate::line::reaching::{small, Connected, Duplex, Reaching};
@@ -68,7 +68,7 @@ fn full() -> String {
 }
 
 /// What an answer carries: the server's own body, or none.
-type Answer = Response<Either<Incoming, Empty<Bytes>>>;
+type Answer = Response<Either<Arriving<Incoming>, Empty<Bytes>>>;
 
 /// The two ends of a websocket, that of whoever asked once they are told.
 type Joined = (OnUpgrade, Upgraded);
@@ -116,6 +116,8 @@ struct Waits {
     silent: Duration,
     /// Whoever asked, reading nothing of the answer.
     unread: Duration,
+    /// The server, sending nothing more of an answer it began.
+    stalled: Duration,
     /// Both ends of a websocket, saying nothing.
     idle: Duration,
 }
@@ -154,6 +156,7 @@ impl Line {
             waits: Waits {
                 silent: SILENT,
                 unread: UNREAD,
+                stalled: STALLED,
                 idle: IDLE,
             },
         }
@@ -222,7 +225,7 @@ impl Line {
                 .joined
                 .send((asker, server.map_err(io::Error::other)?));
         }
-        Ok(answer.map(Either::Left))
+        Ok(answer.map(|body| Either::Left(Arriving::new(body, self.waits.stalled))))
     }
 
     /// `request` as the server is asked it, and the host it names there.
@@ -280,7 +283,7 @@ impl Line {
         leaving.work(async {
             let _ = connection.with_upgrades().await;
         });
-        let request = request.map(Arriving::new);
+        let request = request.map(|body| Arriving::new(body, SILENT));
         let answer = asking.send_request(request).await;
         Ok((answer.map_err(io::Error::other)?, socket))
     }

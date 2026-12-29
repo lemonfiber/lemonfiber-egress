@@ -38,6 +38,10 @@ pub(crate) const SILENT: Duration = Duration::from_secs(30);
 /// who paused a film does.
 pub(crate) const UNREAD: Duration = Duration::from_hours(4);
 
+/// How long the server may send nothing more of an answer it began, while whoever asked reads
+/// on. The beginning of an answer is waited for as long as they wait.
+pub(crate) const STALLED: Duration = Duration::from_mins(5);
+
 /// How long nobody may say anything on a websocket.
 pub(crate) const IDLE: Duration = Duration::from_mins(5);
 

@@ -79,10 +79,11 @@ handed, and to no other, whatever it is asked.
   there when they leave.
 - **It carries one request per connection**, and 128 at once from both ports together, of which
   one client has at most 64. As many more wait up to 10 seconds for their turn, one client
-  having at most half of those too. Whoever gets none is answered `503`. Whoever connects has 10 seconds to send a whole head. The
-  connection is closed where they fall silent for 30 seconds while sending a body, where the
-  server takes nothing of what is sent to it for as long, where whoever asked reads nothing
-  of an answer for 4 hours, and where nobody says anything on a websocket for 5 minutes.
+  having at most half of those too. Whoever gets none is answered `503`. Whoever connects has 10
+  seconds to send a whole head. The connection is closed where they fall silent for 30 seconds
+  while sending a body, where the server takes nothing of what is sent to it for as long, where
+  the server sends nothing more of an answer it began for 5 minutes, where whoever asked reads
+  nothing of an answer for 4 hours, and where nobody says anything on a websocket for 5 minutes.
 - **It runs in 160 MiB.** The kernel holds little of each connection. For up to sixteen answers
   of 1 MiB or more at once it grows each direction to at most 2 MiB, so a film from a server at
   a distance keeps up. The two kernel settings below say so, and the line does not start where

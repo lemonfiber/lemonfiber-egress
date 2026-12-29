@@ -264,3 +264,18 @@ async fn the_kernel_holds_little_of_a_connection_once_told() -> Tested {
     drop(connected);
     Ok(())
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_connection_made_small_receives_as_much_at_once_as_the_kernel_started_it_with() -> Tested
+{
+    let started = std::fs::read_to_string("/proc/sys/net/ipv4/tcp_rmem")?;
+    let started: usize = started.split_whitespace().nth(1).ok_or("none")?.parse()?;
+    let server = Server::answering(ANSWER).await?;
+    let connected = plainly("127.0.0.1", &server, &["127.0.0.1"], &[])?
+        .connected()
+        .await?;
+    super::small(&connected.socket);
+    assert!(connected.socket.recv_buffer_size()? >= started);
+    Ok(())
+}

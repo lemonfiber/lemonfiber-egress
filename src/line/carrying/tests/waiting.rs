@@ -200,3 +200,55 @@ async fn a_request_whose_turn_comes_is_carried_and_one_whose_turn_does_not_is_to
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn a_transfer_that_stands_still_is_closed_at_both_ends_whoever_it_waits_for() -> Tested {
+    let soon = Duration::from_secs(1);
+    let post = "POST / HTTP/1.1\r\nHost: media\r\nContent-Length: 268435456\r\n\r\n";
+    let get = "GET / HTTP/1.1\r\nHost: media\r\n\r\n";
+    for (answer, request, sending) in [
+        ("", post, true),
+        (
+            "HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nbegun",
+            get,
+            false,
+        ),
+    ] {
+        let server = Server::holding(answer).await?;
+        let line = waiting(&server, |waits| {
+            waits.silent = soon;
+            waits.stalled = soon;
+        })
+        .await?;
+        let mut stream = TcpStream::connect(line.at).await?;
+        stream.write_all(request.as_bytes()).await?;
+        if sending {
+            let piece = [7_u8; 64 * 1024];
+            let filling = async { while stream.write_all(&piece).await.is_ok() {} };
+            timeout(SOON, filling).await?;
+        }
+        let _ = timeout(SOON, stream.read_to_end(&mut Vec::new())).await?;
+        until(|| line.places.left() == 1).await?;
+        server.reads_on();
+        until(|| server.ended() == 1).await?;
+    }
+
+    let gone = Kept::default();
+    let noting = gone.clone();
+    let server = Server::doing(None, move |mut stream, _| {
+        let noting = noting.clone();
+        async move {
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await;
+            let _ = taken(&mut stream).await;
+            noting.keep("gone");
+        }
+    })
+    .await?;
+    let line = waiting(&server, |waits| waits.unread = soon).await?;
+    let mut film = TcpStream::connect(line.at).await?;
+    film.write_all(get.as_bytes()).await?;
+    until(|| gone.all() == ["gone"]).await?;
+    until(|| line.places.left() == 1).await?;
+    let _ = timeout(SOON, film.read_to_end(&mut Vec::new())).await?;
+    Ok(())
+}

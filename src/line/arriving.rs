@@ -1,13 +1,12 @@
-//! The body of a request on its way to the server, given up where whoever sends it falls
-//! silent before its end.
+//! A body on its way through, given up where whoever sends it falls silent before its end.
 
 use std::io;
 use std::pin::Pin;
 use std::task::{Context, Poll};
+use std::time::Duration;
 
 use hyper::body::{Body, Frame, SizeHint};
 
-use crate::line::limits::SILENT;
 use crate::line::silence::Silence;
 
 /// A body as it arrives.
@@ -19,11 +18,11 @@ pub(crate) struct Arriving<B> {
 }
 
 impl<B> Arriving<B> {
-    /// `body`, waited for no longer than [`SILENT`] at a time.
-    pub(crate) fn new(body: B) -> Self {
+    /// `body`, waited for no longer than `longest` at a time.
+    pub(crate) fn new(body: B, longest: Duration) -> Self {
         Self {
             body,
-            silence: Silence::of(SILENT),
+            silence: Silence::of(longest),
         }
     }
 }

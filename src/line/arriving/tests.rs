@@ -31,7 +31,7 @@ impl Body for Sent {
 #[tokio::test(start_paused = true)]
 async fn a_body_that_falls_silent_is_given_up_and_a_slow_one_is_not() -> Tested {
     let (sending, sent) = unbounded_channel();
-    let mut body = Arriving::new(Sent(sent));
+    let mut body = Arriving::new(Sent(sent), SILENT);
     let sender = sending.clone();
     tokio::spawn(async move {
         for _ in 0..5 {
@@ -54,7 +54,7 @@ async fn a_body_that_falls_silent_is_given_up_and_a_slow_one_is_not() -> Tested 
 
 #[tokio::test]
 async fn a_body_says_how_long_it_is_and_where_it_ends() -> Tested {
-    let mut body = Arriving::new(Full::new(Bytes::from_static(b"hello")));
+    let mut body = Arriving::new(Full::new(Bytes::from_static(b"hello")), SILENT);
     assert_eq!(body.size_hint().exact(), Some(5));
     assert!(!body.is_end_stream());
     let _ = body.frame().await.ok_or("it ended")??;
