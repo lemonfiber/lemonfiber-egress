@@ -1,4 +1,4 @@
-use hyper::header::{HeaderMap, HeaderValue, LOCATION};
+use hyper::header::{HeaderMap, HeaderValue, LOCATION, REFRESH};
 
 use super::stays;
 use crate::line::address::Address;
@@ -98,5 +98,48 @@ fn an_answer_that_leads_nowhere_stays_and_one_leading_two_ways_does_not() -> Tes
     fields.append(LOCATION, HeaderValue::from_static("/a"));
     fields.append(LOCATION, HeaderValue::from_static("/b"));
     assert!(!stays(&mut fields, &address, "media"));
+    Ok(())
+}
+
+#[test]
+fn an_encrypted_servers_redirect_is_read_under_both_schemes_too() -> Tested {
+    let to = |location: &str| {
+        led(
+            "https://films.example.org/films",
+            "media",
+            location.as_bytes(),
+        )
+    };
+    assert_eq!(to("https:other/x")?.as_deref(), Some("/other/x"));
+    assert_eq!(
+        to("https://films.example.org/films/x")?.as_deref(),
+        Some("/x")
+    );
+    for elsewhere in [
+        "http:other/x",
+        "http://media/x",
+        "//other/x",
+        "https://other/x",
+    ] {
+        assert_eq!(to(elsewhere)?, None, "{elsewhere}");
+    }
+    Ok(())
+}
+
+#[test]
+fn asking_again_after_a_while_stays_and_asking_elsewhere_does_not() -> Tested {
+    let address = Address::read("http://192.168.1.20:8096")?;
+    for (refresh, expected) in [
+        ("5", true),
+        (" 0.5 ", true),
+        ("0; url=http://other/", false),
+        ("0;http://other/", false),
+        ("0, /web", false),
+    ] {
+        let mut fields = HeaderMap::new();
+        fields.append(REFRESH, HeaderValue::from_static("1"));
+        fields.append(REFRESH, HeaderValue::from_str(refresh)?);
+        assert_eq!(stays(&mut fields, &address, "media"), expected, "{refresh}");
+    }
     Ok(())
 }

@@ -65,7 +65,18 @@ fn it_refuses_to_start_naming_what_is_missing_or_does_not_read() {
             vec![("LINE_THIS_MACHINE", Some(""))],
             "LINE_THIS_MACHINE names no",
         ),
-        (vec![("LINE_THIS_MACHINE", Some("media"))], "\"media\""),
+        (
+            vec![("LINE_THIS_MACHINE", Some("10.0.0.1,handed"))],
+            "LINE_THIS_MACHINE names something that is not an address",
+        ),
+        (
+            vec![("LINE_ADDRESS", Some("ftp://handed"))],
+            "LINE_ADDRESS is neither",
+        ),
+        (
+            vec![("LINE_PORT", Some("handed"))],
+            "LINE_PORT is not a port",
+        ),
         (vec![("LINE_PORT", None)], "LINE_PORT is not set"),
         (vec![("LINE_PORT", Some("0"))], "LINE_PORT is not a port"),
         (
@@ -92,5 +103,6 @@ fn it_refuses_to_start_naming_what_is_missing_or_does_not_read() {
     ] {
         let why = read(&over).err().unwrap_or_default();
         assert!(why.contains(named), "{over:?}: {why}");
+        assert!(!why.contains("handed"), "{why}");
     }
 }

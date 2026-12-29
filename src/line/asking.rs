@@ -3,7 +3,7 @@
 use std::io;
 use std::net::Shutdown;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{ready, Context, Poll};
 use std::time::Duration;
 
@@ -11,23 +11,64 @@ use bytes::Bytes;
 use socket2::SockRef;
 use tokio::io::{AsyncRead, AsyncWrite, Interest, ReadBuf};
 use tokio::net::TcpStream;
+use tokio::time::Instant;
 
 /// How long after one look at a connection with something to read the next is taken.
 const LOOK: Duration = Duration::from_secs(1);
 
-/// Whoever asks over `stream` having left, whether or not all they sent was read.
-pub(crate) async fn left(stream: &TcpStream) {
-    while stream
-        .ready(Interest::READABLE)
-        .await
-        .is_ok_and(|ready| !ready.is_read_closed())
-    {
-        tokio::time::sleep(LOOK).await;
+/// The connection of whoever asks, and when something was last written to it.
+pub(crate) struct Asker {
+    /// The connection.
+    stream: TcpStream,
+    /// When something was last written to it, or it was opened.
+    written: Mutex<Instant>,
+}
+
+impl Asker {
+    /// Whoever asks over `stream`.
+    pub(crate) fn over(stream: TcpStream) -> Arc<Self> {
+        Arc::new(Self {
+            stream,
+            written: Mutex::new(Instant::now()),
+        })
+    }
+
+    /// Having left, whether or not all they sent was read. Whoever only said they send
+    /// nothing more may still be waiting for an answer, and has left once nothing was
+    /// written to them for `longest` since.
+    pub(crate) async fn left(&self, longest: Duration) {
+        let mut said = None;
+        while let Ok(ready) = self
+            .stream
+            .ready(Interest::READABLE | Interest::WRITABLE)
+            .await
+        {
+            if ready.is_write_closed() {
+                return;
+            }
+            if ready.is_read_closed() {
+                let since = said.get_or_insert_with(Instant::now).elapsed();
+                if since.min(self.written().elapsed()) >= longest {
+                    return;
+                }
+            }
+            tokio::time::sleep(LOOK).await;
+        }
+    }
+
+    /// When something was last written to them.
+    fn written(&self) -> Instant {
+        *self.written.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Something was written to them just now.
+    fn wrote(&self) {
+        *self.written.lock().unwrap_or_else(PoisonError::into_inner) = Instant::now();
     }
 }
 
-/// A connection read and written here while [`left`] watches it.
-pub(crate) struct Socket(pub(crate) Arc<TcpStream>);
+/// A connection read and written here while [`Asker::left`] watches it.
+pub(crate) struct Socket(pub(crate) Arc<Asker>);
 
 /// Whether `done` has to wait for the connection to be ready again.
 fn waits<T>(done: &io::Result<T>) -> bool {
@@ -41,8 +82,8 @@ impl AsyncRead for Socket {
         into: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
         loop {
-            ready!(self.0.poll_read_ready(context))?;
-            let read = self.0.try_read(into.initialize_unfilled());
+            ready!(self.0.stream.poll_read_ready(context))?;
+            let read = self.0.stream.try_read(into.initialize_unfilled());
             if !waits(&read) {
                 return Poll::Ready(read.map(|count| into.advance(count)));
             }
@@ -57,9 +98,10 @@ impl AsyncWrite for Socket {
         bytes: &[u8],
     ) -> Poll<io::Result<usize>> {
         loop {
-            ready!(self.0.poll_write_ready(context))?;
-            let written = self.0.try_write(bytes);
+            ready!(self.0.stream.poll_write_ready(context))?;
+            let written = self.0.stream.try_write(bytes);
             if !waits(&written) {
+                self.0.wrote();
                 return Poll::Ready(written);
             }
         }
@@ -70,7 +112,7 @@ impl AsyncWrite for Socket {
     }
 
     fn poll_shutdown(self: Pin<&mut Self>, _context: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Poll::Ready(SockRef::from(&*self.0).shutdown(Shutdown::Write))
+        Poll::Ready(SockRef::from(&self.0.stream).shutdown(Shutdown::Write))
     }
 }
 

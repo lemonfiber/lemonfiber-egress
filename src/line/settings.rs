@@ -64,7 +64,7 @@ impl Settings {
         let named = handed(THIS_MACHINE).ok_or_else(|| format!("{THIS_MACHINE} is not set"))?;
         let named: Vec<&str> = named.split(',').filter(|one| !one.is_empty()).collect();
         let this_machine = Machine::of(&named)
-            .map_err(|one| format!("{THIS_MACHINE} names {one:?}, which is not an address"))?;
+            .map_err(|_| format!("{THIS_MACHINE} names something that is not an address"))?;
         if this_machine.is_empty() && !address.encrypted() {
             return Err(format!(
                 "{THIS_MACHINE} names no address, and {ADDRESS} is not https"

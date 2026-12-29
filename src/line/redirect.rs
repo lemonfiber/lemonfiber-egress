@@ -1,7 +1,7 @@
 //! Where a redirect leads. It is read as a browser reads it, stays on the server it came
 //! from, and is passed on as a path without that server's host or base URL.
 
-use hyper::header::{HeaderMap, HeaderValue, LOCATION};
+use hyper::header::{HeaderMap, HeaderValue, LOCATION, REFRESH};
 use url::{Position, Url};
 
 use crate::line::address::Address;
@@ -10,8 +10,12 @@ use crate::line::address::Address;
 const NOWHERE: &str = "nowhere.invalid";
 
 /// Have the redirect in `fields` name a path on the server at `address`, which whoever
-/// asked calls `host`; whether it stays there. Fields holding no redirect stay as they are.
+/// asked calls `host`; whether it stays there. Fields holding no redirect stay as they are,
+/// and one written in `Refresh` never stays.
 pub(crate) fn stays(fields: &mut HeaderMap, address: &Address, host: &str) -> bool {
+    if fields.get_all(REFRESH).iter().any(names_an_address) {
+        return false;
+    }
     let mut locations = fields.get_all(LOCATION).iter();
     let (Some(location), None) = (locations.next(), locations.next()) else {
         return !fields.contains_key(LOCATION);
@@ -26,6 +30,12 @@ pub(crate) fn stays(fields: &mut HeaderMap, address: &Address, host: &str) -> bo
         fields.insert(LOCATION, path);
     }
     stays
+}
+
+/// Whether `refresh` holds more than after how long to ask again.
+fn names_an_address(refresh: &HeaderValue) -> bool {
+    let waits = |byte: &u8| byte.is_ascii_digit() || matches!(byte, b' ' | b'\t' | b'.');
+    !refresh.as_bytes().iter().all(waits)
 }
 
 /// `location` as a path on the server at `address`, which whoever asked calls `host`, or

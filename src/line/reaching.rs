@@ -2,7 +2,7 @@
 //! nothing else.
 
 use std::io;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -14,6 +14,7 @@ use rustls::{ClientConfig, DigitallySignedStruct, RootCertStore, SignatureScheme
 use socket2::{SockRef, TcpKeepalive};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
+use tokio::sync::Semaphore;
 use tokio_rustls::TlsConnector;
 use url::Host;
 
@@ -31,6 +32,10 @@ const SILENT: Duration = Duration::from_mins(1);
 /// How long after one such question the next is asked.
 const AGAIN: Duration = Duration::from_secs(15);
 
+/// The most names looked up at once: a lookup given up goes on until its name server
+/// answers or is given up in turn, each on a thread of its own.
+const LOOKUPS: usize = 4;
+
 /// A connection both ways, encrypted or not.
 pub(crate) trait Duplex: AsyncRead + AsyncWrite + Send + Unpin {}
 
@@ -46,6 +51,10 @@ pub(crate) struct Reaching {
     resolver: Arc<dyn Resolver>,
     /// What agrees the encryption and with whom, where the address is encrypted.
     encrypting: Option<(TlsConnector, ServerName<'static>)>,
+    /// The ports the line itself listens on.
+    own: Vec<u16>,
+    /// The places for a lookup.
+    looking: Arc<Semaphore>,
 }
 
 impl Reaching {
@@ -90,7 +99,64 @@ impl Reaching {
             this_machine,
             resolver,
             encrypting,
+            own: Vec::new(),
+            looking: Arc::new(Semaphore::new(LOOKUPS)),
         })
+    }
+
+    /// The same, from a line that listens on `ports`, where it never connects to itself.
+    #[must_use]
+    pub(crate) fn listening_on(mut self, ports: &[u16]) -> Self {
+        self.own = ports.to_vec();
+        self
+    }
+
+    /// Whether the address stands for the line itself. One that cannot be looked up now is
+    /// not said to.
+    pub(crate) async fn leads_back(&self) -> bool {
+        tokio::time::timeout(CONNECTING, self.found())
+            .await
+            .is_ok_and(|found| {
+                found.is_ok_and(|found| found.into_iter().any(|ip| self.is_the_line(ip)))
+            })
+    }
+
+    /// Whether the line itself listens at `ip` on the address's port.
+    fn is_the_line(&self, ip: IpAddr) -> bool {
+        self.own.contains(&self.address.port()) && UdpSocket::bind((ip, 0)).is_ok()
+    }
+
+    /// Whether a connection may be opened to `ip`: without encryption to this machine alone,
+    /// and with it wherever a server can stand.
+    fn may_reach(&self, ip: IpAddr) -> bool {
+        let reached = if self.address.encrypted() {
+            stands_somewhere(ip.to_canonical())
+        } else {
+            self.this_machine.holds(ip)
+        };
+        reached && !self.is_the_line(ip)
+    }
+
+    /// Every address the host stands for now.
+    async fn found(&self) -> io::Result<Vec<IpAddr>> {
+        Ok(match self.address.host() {
+            Host::Domain(name) => self.looked_up(name.clone()).await?,
+            Host::Ipv4(ip) => vec![IpAddr::V4(*ip)],
+            Host::Ipv6(ip) => vec![IpAddr::V6(*ip)],
+        })
+    }
+
+    /// Every address `name` stands for, looked up in one of the places for that, which is
+    /// held until the lookup itself ends.
+    async fn looked_up(&self, name: String) -> io::Result<Vec<IpAddr>> {
+        let place = Arc::clone(&self.looking).acquire_owned().await;
+        let (resolver, port) = (Arc::clone(&self.resolver), self.address.port());
+        let looking = tokio::spawn(async move {
+            let found = resolver.addresses(&name, port).await;
+            drop(place);
+            found
+        });
+        looking.await?.map_err(io::Error::other)
     }
 
     /// The address.
@@ -122,18 +188,11 @@ impl Reaching {
     /// Where the address stands now: each place a connection may be opened to.
     async fn standing_at(&self) -> io::Result<Vec<SocketAddr>> {
         let port = self.address.port();
-        let found: Vec<IpAddr> = match self.address.host() {
-            Host::Domain(name) => self
-                .resolver
-                .addresses(name, port)
-                .await
-                .map_err(io::Error::other)?,
-            Host::Ipv4(ip) => vec![IpAddr::V4(*ip)],
-            Host::Ipv6(ip) => vec![IpAddr::V6(*ip)],
-        };
-        let standing: Vec<SocketAddr> = found
+        let standing: Vec<SocketAddr> = self
+            .found()
+            .await?
             .into_iter()
-            .filter(|ip| self.address.encrypted() || self.this_machine.holds(*ip))
+            .filter(|ip| self.may_reach(*ip))
             .map(|ip| SocketAddr::new(ip, port))
             .collect();
         if standing.is_empty() {
@@ -164,6 +223,16 @@ pub(crate) fn kept(stream: &TcpStream) {
     let _ = stream.set_nodelay(true);
     let asking = TcpKeepalive::new().with_time(SILENT).with_interval(AGAIN);
     let _ = SockRef::from(stream).set_tcp_keepalive(&asking);
+}
+
+/// Whether a server can stand at `ip`: not one of a link alone, where a cloud's metadata
+/// service stands, nor one for many, nor none.
+const fn stands_somewhere(ip: IpAddr) -> bool {
+    let alone = match ip {
+        IpAddr::V4(ip) => ip.is_link_local() || ip.is_broadcast(),
+        IpAddr::V6(ip) => ip.is_unicast_link_local(),
+    };
+    !(alone || ip.is_multicast() || ip.is_unspecified())
 }
 
 /// `host` as a certificate names it.

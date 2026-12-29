@@ -22,7 +22,11 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use line::{carrying, certificate, reaching, settings::Settings, Saying};
+use line::{
+    carrying, certificate, reaching,
+    settings::{Settings, ADDRESS},
+    Saying,
+};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{signal, SignalKind};
 
@@ -120,7 +124,11 @@ async fn line() -> Result<(), String> {
         settings.this_machine,
         settings.pin,
         Arc::new(lemonfiber_outward::resolve::Lookup),
-    )?;
+    )?
+    .listening_on(&[settings.port, settings.tls_port]);
+    if reaching.leads_back().await {
+        return Err(format!("{ADDRESS} stands for the line itself"));
+    }
     let carried = Arc::new(carrying::Line::new(reaching, Arc::clone(&saying)));
     let places = carrying::Places::default();
     let plain = listening(settings.port).await?;

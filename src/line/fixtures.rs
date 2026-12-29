@@ -326,7 +326,7 @@ impl Written {
         std::fs::create_dir_all(&directory)?;
         let file = directory.join("internal.p12");
         let written = Self { directory, file };
-        written.replaced(&pkcs12("")?)?;
+        written.replaced(&pkcs12()?)?;
         Ok(written)
     }
 
@@ -349,8 +349,8 @@ pub(crate) fn made() -> Result<rcgen::CertifiedKey<rcgen::KeyPair>, rcgen::Error
     rcgen::generate_simple_self_signed(vec!["media".to_owned()])
 }
 
-/// A new certificate and its key as a PKCS#12 with `password`.
-pub(crate) fn pkcs12(password: &str) -> Result<Vec<u8>, Box<dyn Error>> {
+/// A new certificate and its key, stored together.
+fn stored() -> Result<KeyStore, Box<dyn Error>> {
     let made = made()?;
     let chain = PrivateKeyChain::new(
         vec![1],
@@ -359,7 +359,17 @@ pub(crate) fn pkcs12(password: &str) -> Result<Vec<u8>, Box<dyn Error>> {
     );
     let mut store = KeyStore::new();
     store.add_entry("media", KeyStoreEntry::PrivateKeyChain(chain));
-    Ok(store.writer(password).write()?)
+    Ok(store)
+}
+
+/// A new certificate and its key as a PKCS#12, as lemonfiber writes one.
+pub(crate) fn pkcs12() -> Result<Vec<u8>, Box<dyn Error>> {
+    Ok(stored()?.writer("").write()?)
+}
+
+/// The same, locked otherwise than lemonfiber does.
+pub(crate) fn locked_otherwise() -> Result<Vec<u8>, Box<dyn Error>> {
+    Ok(stored()?.writer(&std::process::id().to_string()).write()?)
 }
 
 /// A store vouching for `certificate` alone.

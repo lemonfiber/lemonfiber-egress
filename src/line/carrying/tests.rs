@@ -369,7 +369,7 @@ async fn switching(protocol: &str) -> Result<Server, Box<dyn std::error::Error>>
 async fn a_websocket_goes_through_both_ways_and_holds_its_place_until_it_ends() -> Tested {
     let server = switching("websocket").await?;
     let address = format!("http://{}", server.at);
-    let line = Running::over(reaching(&address, None)?, None, Places::of(1, 1)).await?;
+    let line = Running::over(reaching(&address, None)?, None, Places::of(1, 1, 0)).await?;
     let mut stream = TcpStream::connect(line.at).await?;
     stream.write_all(UPGRADING.as_bytes()).await?;
     let head = timeout(SOON, head_of(&mut stream)).await?.to_lowercase();
@@ -516,7 +516,7 @@ async fn while_every_place_is_taken_another_request_is_told_so_and_a_film_goes_o
     let more = Kept::default();
     let server = a_film(&more).await?;
     let address = format!("http://{}", server.at);
-    let line = Running::over(reaching(&address, None)?, None, Places::of(1, 1)).await?;
+    let line = Running::over(reaching(&address, None)?, None, Places::of(1, 1, 0)).await?;
     let mut film = TcpStream::connect(line.at).await?;
     film.write_all(b"GET / HTTP/1.1\r\nHost: media\r\n\r\n")
         .await?;
@@ -548,7 +548,7 @@ async fn whoever_sends_no_whole_head_is_let_go_and_another_is_told_or_answered_m
     let written = Written::new()?;
     let encrypting = presented(&written.file, Kept::default().saying())?;
     let address = format!("http://{}", server.at);
-    let places = Places::of(3, 1);
+    let places = Places::of(3, 1, 0);
     let shared = places.clone();
     let line = Arc::new(Line::new(
         reaching(&address, None)?,
@@ -598,7 +598,10 @@ async fn whoever_asked_leaving_ends_it_at_the_server_too() -> Tested {
         }
     })
     .await?;
-    let line = Running::before(&server).await?;
+    let there = reaching(&format!("http://{}", server.at), None)?;
+    let mut carrying = Line::new(there, Kept::default().saying());
+    carrying.silent = Duration::from_secs(1);
+    let line = Running::carrying(carrying, Places::default()).await?;
     for (count, target) in [(1, "/waiting"), (2, "/begun")] {
         let mut stream = TcpStream::connect(line.at).await?;
         let request = format!("GET {target} HTTP/1.1\r\nHost: media\r\n\r\n");
@@ -763,8 +766,8 @@ async fn whoever_leaves_gives_the_place_back_whatever_they_sent_and_whatever_the
         let server = Server::holding(answer).await?;
         let there = reaching(&format!("http://{}", server.at), None)?;
         let mut carrying = Line::new(there, Kept::default().saying());
-        carrying.untaken = Duration::from_millis(500);
-        let line = Running::carrying(carrying, Places::of(1, 1)).await?;
+        carrying.silent = Duration::from_millis(500);
+        let line = Running::carrying(carrying, Places::of(1, 1, 0)).await?;
         let mut stream = TcpStream::connect(line.at).await?;
         stream.write_all(request.as_bytes()).await?;
         until(|| server.opened() == 1).await?;
@@ -812,5 +815,26 @@ async fn an_answer_encoded_for_one_connection_in_another_way_is_not_passed_on() 
     .await?;
     let line = Running::before(&server).await?;
     assert_eq!(line.got("/").await?, "");
+    Ok(())
+}
+
+#[tokio::test]
+async fn whoever_says_they_send_nothing_more_is_still_answered() -> Tested {
+    let server = Server::doing(None, |mut stream, _| async move {
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let _ = stream.write_all(b"HTTP/1.1 200 OK\r\n\r\nhel").await;
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let _ = stream.write_all(b"lo").await;
+    })
+    .await?;
+    let line = Running::before(&server).await?;
+    let mut stream = TcpStream::connect(line.at).await?;
+    stream
+        .write_all(b"GET / HTTP/1.1\r\nHost: media\r\n\r\n")
+        .await?;
+    stream.shutdown().await?;
+    let mut answer = String::new();
+    timeout(SOON, stream.read_to_string(&mut answer)).await??;
+    assert!(answer.contains("hel\r\n2\r\nlo\r\n0\r\n"), "{answer}");
     Ok(())
 }

@@ -1,5 +1,7 @@
 //! The one address the line carries to: a scheme, a host, a port and a base URL, read once.
 
+use std::net::{Ipv4Addr, Ipv6Addr};
+
 use url::{Host, Url};
 
 use crate::line::head::climbs;
@@ -41,6 +43,9 @@ impl Address {
         }
         if url.query().is_some() || url.fragment().is_some() {
             return Err("carries more than a host, a port and a base URL");
+        }
+        if !in_full(text, &url) {
+            return Err("is not written in full, and the line completes no address");
         }
         let base = url.path().trim_end_matches('/');
         if base.len() > LONGEST_BASE {
@@ -109,6 +114,32 @@ impl Address {
             _ => target.to_owned(),
         }
     }
+}
+
+/// Whether `text` writes all that `url` was read from it to be, nothing of it completed or
+/// written otherwise.
+fn in_full(text: &str, url: &Url) -> bool {
+    let Some((scheme, rest)) = text.split_once("://") else {
+        return false;
+    };
+    let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    let ported = authority
+        .rsplit_once(':')
+        .filter(|(_, port)| !port.ends_with(']'));
+    let (host, port) = ported.map_or((authority, None), |(host, port)| (host, Some(port)));
+    let host = url.host().is_some_and(|read| match read {
+        Host::Domain(name) => host.eq_ignore_ascii_case(name),
+        Host::Ipv4(ip) => host.parse::<Ipv4Addr>() == Ok(ip),
+        Host::Ipv6(ip) => {
+            let inner = host.strip_prefix('[').and_then(|it| it.strip_suffix(']'));
+            inner.is_some_and(|inner| inner.parse::<Ipv6Addr>() == Ok(ip))
+        }
+    });
+    let read = url.port_or_known_default().map(|port| port.to_string());
+    scheme.eq_ignore_ascii_case(url.scheme())
+        && host
+        && port.is_none_or(|port| read.as_deref() == Some(port))
+        && (path.is_empty() || path == url.path())
 }
 
 #[cfg(test)]

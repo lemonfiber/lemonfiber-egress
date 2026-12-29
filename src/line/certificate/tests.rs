@@ -7,7 +7,9 @@ use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 
 use super::{fingerprint, presented, Held, Presented};
-use crate::line::fixtures::{listening, pkcs12, vouching, Kept, Server, Tested, Written};
+use crate::line::fixtures::{
+    listening, locked_otherwise, pkcs12, vouching, Kept, Server, Tested, Written,
+};
 use crate::line::reaching::{presents, sha256};
 
 #[tokio::test]
@@ -27,7 +29,7 @@ async fn the_tls_port_presents_the_certificate_it_was_given_and_picks_up_a_repla
     let first = fingerprint(&written.file)?;
     presents(at, first.clone()).await?;
 
-    written.replaced(&pkcs12("")?)?;
+    written.replaced(&pkcs12()?)?;
     let second = fingerprint(&written.file)?;
     assert_ne!(first, second);
     presents(at, second.clone()).await?;
@@ -42,7 +44,7 @@ async fn the_tls_port_presents_the_certificate_it_was_given_and_picks_up_a_repla
     presents(at, second).await?;
     assert_eq!(said.all().len(), 2);
 
-    written.replaced(&pkcs12("")?)?;
+    written.replaced(&pkcs12()?)?;
     presents(at, fingerprint(&written.file)?).await?;
     Ok(())
 }
@@ -56,7 +58,7 @@ fn a_file_that_is_missing_or_holds_no_certificate_with_its_key_is_refused_by_nam
         presented(&written.file, said).err().unwrap_or_default()
     };
     assert!(refused().is_empty());
-    for bytes in [b"".to_vec(), pkcs12("a password")?, empty()?] {
+    for bytes in [b"".to_vec(), locked_otherwise()?, empty()?] {
         written.replaced(&bytes)?;
         assert!(refused().contains(&name));
         assert!(fingerprint(&written.file).is_err());
@@ -109,7 +111,7 @@ async fn whoever_connects_again_is_presented_a_replaced_certificate_and_not_the_
     let server = Server::presenting(Some(accepting), "HTTP/1.1 204 No Content\r\n\r\n").await?;
     for replaced in [false, true] {
         if replaced {
-            written.replaced(&pkcs12("")?)?;
+            written.replaced(&pkcs12()?)?;
         }
         let stream = TcpStream::connect(server.at).await?;
         let connected = client.connect("media".try_into()?, stream).await;

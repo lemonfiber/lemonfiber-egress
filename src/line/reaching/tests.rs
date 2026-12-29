@@ -1,4 +1,9 @@
+use std::net::IpAddr;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+
+use async_trait::async_trait;
+use lemonfiber_ports::resolve::Resolver;
 
 use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::{ServerConfig, SupportedProtocolVersion};
@@ -154,4 +159,85 @@ fn why_encryption_could_not_be_set_up_is_said() {
         "no versions".to_owned(),
     )));
     assert!(said.starts_with("no encryption") && said.contains("no versions"));
+}
+
+#[tokio::test]
+async fn an_encrypted_server_stands_at_home_or_out_there_and_nowhere_else() -> Tested {
+    for (ip, stands) in [
+        ("192.168.1.20", true),
+        ("fd00::1", true),
+        ("203.0.113.7", true),
+        ("169.254.169.254", false),
+        ("::ffff:169.254.169.254", false),
+        ("fe80::1", false),
+        ("224.0.0.1", false),
+        ("ff02::1", false),
+        ("255.255.255.255", false),
+        ("0.0.0.0", false),
+        ("::", false),
+    ] {
+        let names = Names::standing_for(&[&[ip]]);
+        let address = Address::read("https://media")?;
+        let reaching = Reaching::to(address, Machine::of(&[])?, None, names)?;
+        assert_eq!(reaching.standing_at().await.is_ok(), stands, "{ip}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_line_never_connects_to_itself() -> Tested {
+    let server = Server::answering(ANSWER).await?;
+    let port = server.at.port();
+    let here: &[&str] = &["127.0.0.1", "0.0.0.0", "192.0.2.1"];
+    for (host, itself) in [
+        ("127.0.0.1", true),
+        ("0.0.0.0", true),
+        ("media", true),
+        ("192.0.2.1", false),
+        ("unknown", false),
+    ] {
+        let answers: &[&[&str]] = if host == "media" {
+            &[&["192.0.2.1", "127.0.0.1"]]
+        } else {
+            &[]
+        };
+        let reaching = plainly(host, &server, here, answers)?;
+        assert!(!reaching.leads_back().await, "{host}");
+        let reaching = reaching.listening_on(&[port]);
+        assert_eq!(reaching.leads_back().await, itself, "{host}");
+    }
+    let reaching = plainly("127.0.0.1", &server, here, &[])?.listening_on(&[port]);
+    assert!(answered(&reaching).await.is_err());
+    assert_eq!(server.opened(), 0);
+    let beside = plainly("127.0.0.1", &server, here, &[])?.listening_on(&[1]);
+    assert!(answered(&beside).await?);
+    Ok(())
+}
+
+/// A resolver that never answers, and how often it was asked.
+#[derive(Default)]
+struct Mute(AtomicUsize);
+
+#[async_trait]
+impl Resolver for Mute {
+    async fn addresses(&self, _host: &str, _port: u16) -> Result<Vec<IpAddr>, String> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        std::future::pending().await
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_name_server_that_never_answers_is_asked_by_no_more_than_a_few() -> Tested {
+    let mute = Arc::new(Mute::default());
+    let address = Address::read("http://media")?;
+    let names: Arc<dyn Resolver> = Arc::clone(&mute) as Arc<dyn Resolver>;
+    let reaching = Arc::new(Reaching::to(address, loopback()?, None, names)?);
+    let mut asking = tokio::task::JoinSet::new();
+    for _ in 0..50 {
+        let reaching = Arc::clone(&reaching);
+        asking.spawn(async move { reaching.connected().await.is_err() });
+    }
+    assert!(asking.join_all().await.into_iter().all(|failed| failed));
+    assert_eq!(mute.0.load(Ordering::SeqCst), super::LOOKUPS);
+    Ok(())
 }

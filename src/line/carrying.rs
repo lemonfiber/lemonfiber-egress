@@ -27,7 +27,7 @@ use tokio::time::Instant;
 use tokio_rustls::TlsAcceptor;
 
 use crate::line::arriving::Arriving;
-use crate::line::asking::{left, Begun, Socket};
+use crate::line::asking::{Asker, Begun, Socket};
 use crate::line::reaching::{kept, Duplex, Reaching};
 use crate::line::silence::SILENT;
 use crate::line::taking::Taking;
@@ -38,6 +38,10 @@ const AT_ONCE: usize = 256;
 
 /// The most connections past those that are told so at once; one more is closed.
 const TOLD: usize = 64;
+
+/// The places kept for the line's own health check, which asks from inside its container
+/// and has to be answered however many others are carried or told.
+const CHECKING: usize = 2;
 
 /// The most bytes held of what either end sends before it is passed on.
 const HELD: usize = head::LONGEST;
@@ -94,20 +98,24 @@ pub(crate) struct Places {
     carried: Arc<Semaphore>,
     /// Those for connections told that there is no such place.
     told: Arc<Semaphore>,
+    /// Those for the line's own health check, where there is neither of the others.
+    checking: Arc<Semaphore>,
 }
 
 impl Default for Places {
     fn default() -> Self {
-        Self::of(AT_ONCE, TOLD)
+        Self::of(AT_ONCE, TOLD, CHECKING)
     }
 }
 
 impl Places {
-    /// Places for `carried` requests, and for `told` connections told there are no more.
-    pub(crate) fn of(carried: usize, told: usize) -> Self {
+    /// Places for `carried` requests, for `told` connections told there are no more, and for
+    /// `checking` ones of the line's own health check.
+    pub(crate) fn of(carried: usize, told: usize, checking: usize) -> Self {
         Self {
             carried: Arc::new(Semaphore::new(carried)),
             told: Arc::new(Semaphore::new(told)),
+            checking: Arc::new(Semaphore::new(checking)),
         }
     }
 }
@@ -121,8 +129,9 @@ pub(crate) struct Line {
     /// Whether the log last said that the server cannot be reached, and when it last said
     /// that it can or cannot.
     away: Mutex<(bool, Option<Instant>)>,
-    /// How long the server may take nothing of what is sent to it.
-    untaken: Duration,
+    /// How long the server may take nothing of what is sent to it, and whoever asked may be
+    /// sent nothing once they said that they send nothing more.
+    silent: Duration,
 }
 
 impl Line {
@@ -133,7 +142,7 @@ impl Line {
             reaching,
             saying,
             away: Mutex::new((false, None)),
-            untaken: SILENT,
+            silent: SILENT,
         }
     }
 
@@ -150,9 +159,7 @@ impl Line {
         let asker = hyper::upgrade::on(&mut request);
         let (request, host) = self.passed_on(request, upgrading)?;
         let mut answer = self.asked(request, leaving).await?;
-        if answer.status().is_redirection()
-            && !redirect::stays(answer.headers_mut(), self.reaching.address(), &host)
-        {
+        if !redirect::stays(answer.headers_mut(), self.reaching.address(), &host) {
             return Ok(refusal(StatusCode::BAD_GATEWAY));
         }
         if fields::encoded(answer.headers()) {
@@ -211,7 +218,7 @@ impl Line {
     ) -> io::Result<Response<Incoming>> {
         let connected = self.reaching.connected().await;
         self.tell(connected.as_ref().err());
-        let stream = TokioIo::new(Taking::new(connected?, self.untaken));
+        let stream = TokioIo::new(Taking::new(connected?, self.silent));
         let (mut asking, connection) = hyper::client::conn::http1::Builder::new()
             .preserve_header_case(true)
             .max_headers(head::FIELDS)
@@ -273,13 +280,19 @@ async fn arrived(
     encrypting: Option<&TlsAcceptor>,
     places: &Places,
 ) {
-    let Ok((stream, _)) = taken else {
+    let Ok((stream, from)) = taken else {
         tokio::time::sleep(REST).await;
         return;
     };
     let place = Arc::clone(&places.carried).try_acquire_owned();
     let carried = place.is_ok();
     let place = place.or_else(|_| Arc::clone(&places.told).try_acquire_owned());
+    let place = match place {
+        Err(_) if from.ip().to_canonical().is_loopback() => {
+            Arc::clone(&places.checking).try_acquire_owned()
+        }
+        place => place,
+    };
     if let Ok(place) = place {
         let line = carried.then(|| Arc::clone(line));
         tokio::spawn(opened(stream, line, encrypting.cloned(), place));
@@ -296,8 +309,8 @@ async fn opened(
     place: OwnedSemaphorePermit,
 ) {
     kept(&stream);
-    let socket = Arc::new(stream);
-    let stream = Socket(Arc::clone(&socket));
+    let whoever = Asker::over(stream);
+    let stream = Socket(Arc::clone(&whoever));
     let asked = async {
         let mut stream: Box<dyn Duplex> = match encrypting {
             None => Box::new(stream),
@@ -312,7 +325,7 @@ async fn opened(
     match (read, line) {
         (Ok(read), Some(line)) => tokio::select! {
             () = carried(stream, read, &line) => {}
-            () = left(&socket) => {}
+            () = whoever.left(line.silent) => {}
         },
         (Ok(_), None) => turned_away(stream, FULL).await,
         (Err(refused), _) => turned_away(stream, refused.answer()).await,
@@ -333,6 +346,7 @@ async fn carried(stream: Box<dyn Duplex>, read: Vec<u8>, line: &Line) {
     let service = service_fn(|request| line.answered(request, &leaving));
     let answering = hyper::server::conn::http1::Builder::new()
         .keep_alive(false)
+        .half_close(true)
         .auto_date_header(false)
         .preserve_header_case(true)
         .max_headers(head::FIELDS)

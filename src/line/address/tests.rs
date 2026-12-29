@@ -63,6 +63,8 @@ fn it_is_named_with_its_port_only_where_that_is_not_the_schemes_own() -> Tested 
             true,
         ),
         ("http://[fd00::1]:8096", "[fd00::1]:8096", "http", false),
+        ("http://[FD00:0::1]", "[fd00::1]", "http", false),
+        ("HTTP://192.168.1.20:80/", "192.168.1.20", "http", false),
     ] {
         let read = Address::read(address)?;
         assert_eq!(read.authority(), authority);
@@ -91,6 +93,17 @@ fn anything_but_one_plain_address_is_refused_without_repeating_it() {
         "http://media/ secret",
         "http://med\tia/secret",
         "http://media:99999/",
+        "http://192.168.1:8096",
+        "http://010.0.0.1",
+        "http://3232235777",
+        "http://0x7f.0.0.1",
+        "http:media:8096",
+        "http:/media",
+        "http:///media",
+        "http://media:",
+        "http://media:08096",
+        "http://[fd00::1",
+        "http://media/{films}",
         long.as_str(),
     ] {
         let why = Address::read(wrong).err().unwrap_or_default();
