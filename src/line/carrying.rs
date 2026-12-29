@@ -7,7 +7,7 @@
 use std::future::Future;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -18,17 +18,19 @@ use hyper::service::service_fn;
 use hyper::upgrade::{OnUpgrade, Upgraded};
 use hyper::{Request, Response, StatusCode, Uri, Version};
 use hyper_util::rt::TokioIo;
+use socket2::Socket;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
+use tokio::sync::OwnedSemaphorePermit;
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 use tokio_rustls::TlsAcceptor;
 
 use crate::line::arriving::Arriving;
-use crate::line::asking::{Asker, Begun, Socket};
-use crate::line::places::{Place, Places, Share, Shares};
-use crate::line::reaching::{kept, Duplex, Reaching};
+use crate::line::asking::{Asker, Asking, Begun};
+use crate::line::places::{Place, Places, Share, Turn};
+use crate::line::reaching::{roomy, Connected, Duplex, Reaching, HELD_ENCRYPTED};
 use crate::line::silence::SILENT;
 use crate::line::taking::Taking;
 use crate::line::{fields, head, redirect, Saying};
@@ -48,6 +50,9 @@ const AWAY: Duration = Duration::from_secs(1);
 
 /// The most bytes read away so.
 const MOST_AWAY: u64 = 1024 * 1024;
+
+/// How many bytes make an answer a long one, as is one that does not say how long it is.
+const LONG: u64 = 1024 * 1024;
 
 /// How long whoever asked may read nothing of an answer that waits for them, as somebody
 /// who paused a film does.
@@ -81,8 +86,10 @@ struct Leaving {
     working: Mutex<JoinSet<()>>,
     /// For the websocket it opened.
     joined: UnboundedSender<Joined>,
-    /// For the place of the client it is asked for.
-    share: Mutex<Option<Share>>,
+    /// For its turn to be carried.
+    turn: Mutex<Option<Turn>>,
+    /// For the place its long answer is carried in.
+    roomy: Mutex<Option<OwnedSemaphorePermit>>,
 }
 
 impl Leaving {
@@ -127,8 +134,19 @@ struct Client {
     itself: Option<IpAddr>,
     /// The address that connected.
     peer: IpAddr,
-    /// How many places each client holds.
-    shares: Arc<Shares>,
+    /// The connection it asks over.
+    asker: Arc<Asker>,
+    /// The places it is carried in.
+    places: Places,
+    /// What it holds of them, once it is known who it is.
+    share: Mutex<Option<Share>>,
+}
+
+impl Client {
+    /// What it holds of the places.
+    fn share(&self) -> MutexGuard<'_, Option<Share>> {
+        self.share.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 impl Line {
@@ -165,17 +183,23 @@ impl Line {
     ) -> io::Result<Answer> {
         if client.itself.is_none() {
             let named = fields::asked_for(request.headers()).unwrap_or(client.peer);
-            let Some(share) = client.shares.share(named) else {
+            let Some(share) = client.places.shares().share(named) else {
                 return Ok(refusal(StatusCode::SERVICE_UNAVAILABLE));
             };
-            *leaving.share.lock().unwrap_or_else(PoisonError::into_inner) = Some(share);
+            *client.share() = Some(share);
         }
+        let turns = client.share().as_ref().map(Share::turns);
+        let turn = client.places.turn(turns).await;
+        if turn.is_none() {
+            return Ok(refusal(StatusCode::SERVICE_UNAVAILABLE));
+        }
+        *leaving.turn.lock().unwrap_or_else(PoisonError::into_inner) = turn;
         let upgrading = fields::websocket(request.headers())
             && request.version() == Version::HTTP_11
             && request.body().is_end_stream();
         let asker = hyper::upgrade::on(&mut request);
         let (request, host) = self.passed_on(request, upgrading, client.itself)?;
-        let mut answer = self.asked(request, leaving).await?;
+        let (mut answer, socket) = self.asked(request, leaving).await?;
         if !redirect::stays(answer.headers_mut(), self.reaching.address(), &host) {
             return Ok(refusal(StatusCode::BAD_GATEWAY));
         }
@@ -185,6 +209,18 @@ impl Line {
         let switching = answer.status() == StatusCode::SWITCHING_PROTOCOLS;
         if switching && !(upgrading && fields::websocket(answer.headers())) {
             return Err(io::ErrorKind::InvalidData.into());
+        }
+        if answer
+            .body()
+            .size_hint()
+            .exact()
+            .is_none_or(|size| size >= LONG)
+        {
+            if let Some(place) = client.places.roomy() {
+                roomy(&socket);
+                client.asker.roomy();
+                *leaving.roomy.lock().unwrap_or_else(PoisonError::into_inner) = Some(place);
+            }
         }
         fields::passed_on(answer.headers_mut());
         if switching {
@@ -229,15 +265,16 @@ impl Line {
     }
 
     /// What the server answers `request`, asked over a connection of its own, which is left
-    /// in `leaving`.
+    /// in `leaving`, and the socket beneath that.
     async fn asked(
         &self,
         request: Request<Incoming>,
         leaving: &Leaving,
-    ) -> io::Result<Response<Incoming>> {
+    ) -> io::Result<(Response<Incoming>, Socket)> {
         let connected = self.reaching.connected().await;
         self.tell(connected.as_ref().err());
-        let stream = TokioIo::new(Taking::new(connected?, self.waits.silent));
+        let Connected { stream, socket } = connected?;
+        let stream = TokioIo::new(Taking::new(stream, self.waits.silent));
         let (mut asking, connection) = hyper::client::conn::http1::Builder::new()
             .preserve_header_case(true)
             .max_headers(head::FIELDS)
@@ -249,7 +286,8 @@ impl Line {
             let _ = connection.with_upgrades().await;
         });
         let request = request.map(Arriving::new);
-        asking.send_request(request).await.map_err(io::Error::other)
+        let answer = asking.send_request(request).await;
+        Ok((answer.map_err(io::Error::other)?, socket))
     }
 
     /// Say that the server cannot be reached, or can again, where that is new and nothing
@@ -305,33 +343,36 @@ async fn arrived(
     };
     let peer = from.ip().to_canonical();
     let itself = line.guard != Some(peer);
-    if let Some(place) = places.taken(peer, itself) {
+    if let Some(mut place) = places.taken(peer, itself) {
         let client = Client {
             itself: itself.then_some(peer),
             peer,
-            shares: Arc::clone(places.shares()),
+            asker: Asker::over(stream),
+            places: places.clone(),
+            share: Mutex::new(place.share.take()),
         };
         let line = Arc::clone(line);
-        tokio::spawn(opened(stream, line, encrypting.cloned(), (place, client)));
+        tokio::spawn(opened(line, encrypting.cloned(), (place, client)));
     }
 }
 
-/// Carry what `stream` asks over `line`, or tell it there is no place where it has none to
+/// Carry what `client` asks over `line`, or tell it there is no place where it has none to
 /// be carried in, once `encrypting` agreed its encryption where it is given. Close it where its request's
 /// head is not there within [`PATIENCE`].
 async fn opened(
-    stream: TcpStream,
     line: Arc<Line>,
     encrypting: Option<TlsAcceptor>,
     (place, client): (Place, Client),
 ) {
-    kept(&stream);
-    let whoever = Asker::over(stream);
-    let stream = Taking::new(Socket(Arc::clone(&whoever)), line.waits.unread);
+    let stream = Taking::new(Asking(Arc::clone(&client.asker)), line.waits.unread);
     let asked = async {
         let mut stream: Box<dyn Duplex> = match encrypting {
             None => Box::new(stream),
-            Some(encrypting) => Box::new(encrypting.accept(stream).await?),
+            Some(encrypting) => {
+                let mut stream = encrypting.accept(stream).await?;
+                stream.get_mut().1.set_buffer_limit(Some(HELD_ENCRYPTED));
+                Box::new(stream)
+            }
         };
         let read = head::read(&mut stream).await;
         io::Result::Ok((stream, read))
@@ -342,7 +383,7 @@ async fn opened(
     match (read, place.carried) {
         (Ok(read), true) => tokio::select! {
             () = carried(stream, read, &line, &client) => {}
-            () = whoever.left(line.waits.silent) => {}
+            () = client.asker.left(line.waits.silent) => {}
         },
         (Ok(_), false) => turned_away(stream, FULL).await,
         (Err(refused), _) => turned_away(stream, refused.answer()).await,
@@ -359,7 +400,8 @@ async fn carried(stream: Box<dyn Duplex>, read: Vec<u8>, line: &Line, client: &C
     let leaving = Leaving {
         working: Mutex::default(),
         joined,
-        share: Mutex::default(),
+        turn: Mutex::default(),
+        roomy: Mutex::default(),
     };
     let service = service_fn(|request| line.answered(request, &leaving, client));
     let answering = hyper::server::conn::http1::Builder::new()

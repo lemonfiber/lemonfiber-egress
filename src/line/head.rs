@@ -5,7 +5,7 @@ use percent_encoding::percent_decode;
 use tokio::io::{AsyncRead, AsyncReadExt};
 
 /// The most bytes a head may take.
-pub(crate) const LONGEST: usize = 32 * 1024;
+pub(crate) const LONGEST: usize = 16 * 1024;
 
 /// The most header fields a head may hold.
 pub(crate) const FIELDS: usize = 100;

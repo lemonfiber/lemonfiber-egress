@@ -11,7 +11,7 @@ use rustls::client::Resumption;
 use rustls::crypto::{verify_tls12_signature, verify_tls13_signature, CryptoProvider};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{ClientConfig, DigitallySignedStruct, RootCertStore, SignatureScheme};
-use socket2::{SockRef, TcpKeepalive};
+use socket2::{SockRef, Socket, TcpKeepalive};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio::sync::Semaphore;
@@ -36,10 +36,29 @@ const AGAIN: Duration = Duration::from_secs(15);
 /// answers or is given up in turn, each on a thread of its own.
 const LOOKUPS: usize = 4;
 
+/// The bytes the kernel is asked to hold in each direction of a connection, of which it
+/// keeps twice as many. Left to itself it holds megabytes, all of them the line's.
+const SMALL: usize = 16 * 1024;
+
+/// The same of one a long answer is carried on, so a server at a distance is not waited
+/// for after every few bytes.
+const LARGE: usize = 208 * 1024;
+
+/// The most bytes held encrypted, or not yet encrypted, of what is sent on a connection.
+pub(crate) const HELD_ENCRYPTED: usize = 16 * 1024;
+
 /// A connection both ways, encrypted or not.
 pub(crate) trait Duplex: AsyncRead + AsyncWrite + Send + Unpin {}
 
 impl<S: AsyncRead + AsyncWrite + Send + Unpin> Duplex for S {}
+
+/// A connection to the one address.
+pub(crate) struct Connected {
+    /// What is sent and received on it.
+    pub(crate) stream: Box<dyn Duplex>,
+    /// The socket beneath, for how much the kernel holds of it.
+    pub(crate) socket: Socket,
+}
 
 /// What opens a connection to the one address.
 pub(crate) struct Reaching {
@@ -169,20 +188,26 @@ impl Reaching {
     /// # Errors
     ///
     /// Why there is none, [`CONNECTING`] having passed among the reasons.
-    pub(crate) async fn connected(&self) -> io::Result<Box<dyn Duplex>> {
+    pub(crate) async fn connected(&self) -> io::Result<Connected> {
         tokio::time::timeout(CONNECTING, self.opened())
             .await
             .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()))
     }
 
     /// A new connection to the address, however long it takes.
-    async fn opened(&self) -> io::Result<Box<dyn Duplex>> {
+    async fn opened(&self) -> io::Result<Connected> {
         let stream = TcpStream::connect(self.standing_at().await?.as_slice()).await?;
         kept(&stream);
-        Ok(match &self.encrypting {
+        let socket = SockRef::from(&stream).try_clone()?;
+        let stream: Box<dyn Duplex> = match &self.encrypting {
             None => Box::new(stream),
-            Some((connector, name)) => Box::new(connector.connect(name.clone(), stream).await?),
-        })
+            Some((connector, name)) => {
+                let mut stream = connector.connect(name.clone(), stream).await?;
+                stream.get_mut().1.set_buffer_limit(Some(HELD_ENCRYPTED));
+                Box::new(stream)
+            }
+        };
+        Ok(Connected { stream, socket })
     }
 
     /// Where the address stands now: each place a connection may be opened to.
@@ -218,11 +243,24 @@ pub(crate) async fn presents(at: SocketAddr, pin: String) -> io::Result<()> {
     connecting.await.map(drop)
 }
 
-/// Have `stream` send at once what it is given, and notice an end that is no longer there.
+/// Have `stream` send at once what it is given, notice an end that is no longer there, and
+/// hold little.
 pub(crate) fn kept(stream: &TcpStream) {
     let _ = stream.set_nodelay(true);
     let asking = TcpKeepalive::new().with_time(SILENT).with_interval(AGAIN);
     let _ = SockRef::from(stream).set_tcp_keepalive(&asking);
+    holding(&SockRef::from(stream), SMALL);
+}
+
+/// Have the kernel hold as much of `socket` as a long answer needs.
+pub(crate) fn roomy(socket: &Socket) {
+    holding(socket, LARGE);
+}
+
+/// Have the kernel hold `bytes` in each direction of `socket`.
+fn holding(socket: &Socket, bytes: usize) {
+    let _ = socket.set_recv_buffer_size(bytes);
+    let _ = socket.set_send_buffer_size(bytes);
 }
 
 /// Whether a server can stand at `ip`: not one inside this container, nor one of a link

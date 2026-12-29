@@ -1,24 +1,56 @@
 use std::net::IpAddr;
+use std::time::Duration;
 
-use super::{Places, AT_ONCE, EACH};
+use tokio::time::Instant;
+
+use super::{Places, Share, AT_ONCE, EACH, TURN, WAITING};
 use crate::line::fixtures::Tested;
+
+/// The most connections one client holds.
+const MOST: usize = EACH + WAITING / 2;
 
 #[test]
 fn one_client_holds_half_the_places_and_another_still_finds_one() -> Tested {
     let places = Places::default();
     let (one, another): (IpAddr, IpAddr) = ("10.0.0.1".parse()?, "10.0.0.2".parse()?);
-    let mut held: Vec<_> = (0..EACH).filter_map(|_| places.taken(one, true)).collect();
-    assert!(held.len() == EACH && held.iter().all(|place| place.carried));
+    assert_eq!(MOST * 2, AT_ONCE + WAITING);
+    let mut held: Vec<_> = (0..MOST).filter_map(|_| places.taken(one, true)).collect();
+    assert!(held.len() == MOST && held.iter().all(|place| place.carried));
     assert!(places.taken(one, true).is_some_and(|place| !place.carried));
     assert!(places
         .taken(another, true)
         .is_some_and(|place| place.carried));
-    assert_eq!(places.left(), AT_ONCE - EACH);
+    assert_eq!(places.left(), MOST);
     held.pop();
     assert!(places.taken(one, true).is_some_and(|place| place.carried));
     drop(held);
-    assert_eq!(places.left(), AT_ONCE);
+    assert_eq!(places.left(), AT_ONCE + WAITING);
     assert!(places.shares.held().is_empty());
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn one_client_waits_its_turn_past_half_and_another_does_not() -> Tested {
+    let places = Places::default();
+    let (one, another): (IpAddr, IpAddr) = ("10.0.0.1".parse()?, "10.0.0.2".parse()?);
+    let turns = |client| places.shares().share(client).as_ref().map(Share::turns);
+    let _known = places.shares().share(one);
+    let from = Instant::now();
+    let mut held = Vec::new();
+    for _ in 0..EACH {
+        held.push(places.turn(turns(one)).await);
+    }
+    assert!(held.iter().all(Option::is_some));
+    assert!(places.turn(turns(another)).await.is_some());
+    assert_eq!(from.elapsed(), Duration::ZERO);
+    assert!(places.turn(turns(one)).await.is_none());
+    assert!(from.elapsed() >= TURN);
+    let waiting = places.turn(turns(one));
+    let ending = async {
+        tokio::time::sleep(TURN / 2).await;
+        held.pop();
+    };
+    assert!(tokio::join!(waiting, ending).0.is_some());
     Ok(())
 }
 

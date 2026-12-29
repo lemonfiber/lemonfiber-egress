@@ -13,6 +13,8 @@ use tokio::io::{AsyncRead, AsyncWrite, Interest, ReadBuf};
 use tokio::net::TcpStream;
 use tokio::time::Instant;
 
+use crate::line::reaching::{kept, roomy};
+
 /// How long after one look at a connection with something to read the next is taken.
 const LOOK: Duration = Duration::from_secs(1);
 
@@ -27,6 +29,7 @@ pub(crate) struct Asker {
 impl Asker {
     /// Whoever asks over `stream`.
     pub(crate) fn over(stream: TcpStream) -> Arc<Self> {
+        kept(&stream);
         Arc::new(Self {
             stream,
             written: Mutex::new(Instant::now()),
@@ -56,6 +59,11 @@ impl Asker {
         }
     }
 
+    /// Have the kernel hold as much for them as a long answer needs.
+    pub(crate) fn roomy(&self) {
+        roomy(&SockRef::from(&self.stream));
+    }
+
     /// When something was last written to them.
     fn written(&self) -> Instant {
         *self.written.lock().unwrap_or_else(PoisonError::into_inner)
@@ -68,14 +76,14 @@ impl Asker {
 }
 
 /// A connection read and written here while [`Asker::left`] watches it.
-pub(crate) struct Socket(pub(crate) Arc<Asker>);
+pub(crate) struct Asking(pub(crate) Arc<Asker>);
 
 /// Whether `done` has to wait for the connection to be ready again.
 fn waits<T>(done: &io::Result<T>) -> bool {
     matches!(done, Err(why) if why.kind() == io::ErrorKind::WouldBlock)
 }
 
-impl AsyncRead for Socket {
+impl AsyncRead for Asking {
     fn poll_read(
         self: Pin<&mut Self>,
         context: &mut Context<'_>,
@@ -91,7 +99,7 @@ impl AsyncRead for Socket {
     }
 }
 
-impl AsyncWrite for Socket {
+impl AsyncWrite for Asking {
     fn poll_write(
         self: Pin<&mut Self>,
         context: &mut Context<'_>,

@@ -19,7 +19,7 @@ const ANSWER: &str = "HTTP/1.1 204 No Content\r\n\r\n";
 
 /// Whether a request sent over `reaching` is answered.
 async fn answered(reaching: &Reaching) -> std::io::Result<bool> {
-    let mut stream = reaching.connected().await?;
+    let mut stream = reaching.connected().await?.stream;
     stream.write_all(b"GET / HTTP/1.1\r\n\r\n").await?;
     let mut answer = String::new();
     stream.read_to_string(&mut answer).await?;
@@ -241,5 +241,23 @@ async fn a_name_server_that_never_answers_is_asked_by_no_more_than_a_few() -> Te
     }
     assert!(asking.join_all().await.into_iter().all(|failed| failed));
     assert_eq!(mute.0.load(Ordering::SeqCst), super::LOOKUPS);
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_kernel_holds_little_of_a_connection_and_more_of_one_with_a_long_answer() -> Tested {
+    let server = Server::answering(ANSWER).await?;
+    let connected = plainly("127.0.0.1", &server, &["127.0.0.1"], &[])?
+        .connected()
+        .await?;
+    let held = |socket: &socket2::Socket| {
+        std::io::Result::Ok((socket.recv_buffer_size()?, socket.send_buffer_size()?))
+    };
+    let (received, sent) = held(&connected.socket)?;
+    assert!(received <= 2 * super::SMALL && sent <= 2 * super::SMALL);
+    super::roomy(&connected.socket);
+    let (received, sent) = held(&connected.socket)?;
+    assert!(received >= super::LARGE && sent >= super::LARGE);
+    drop(connected);
     Ok(())
 }

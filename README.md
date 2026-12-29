@@ -60,21 +60,30 @@ handed, and to no other, whatever it is asked.
   anything but a websocket is not asked for.
 - **It refuses what is not a plain request for a path**, and opens no connection for it: a
   whole address, `CONNECT`, a path with a `.` or `..` step, two hosts, or a length that can
-  be read two ways is answered `400`, and a head over 32 KiB or 100 fields `431`.
+  be read two ways is answered `400`, and a head over 16 KiB or 100 fields `431`.
 - **It follows no redirect.** One within that server is passed on as a path, without its host
-  and its base URL. One to anywhere else is answered `502`.
+  and its base URL. One to anywhere else is answered `502`, as is an answer that has whoever
+  asked go to an address after a while.
+- **Only the stack's own door is believed about who asks.** From `LINE_GUARD` the fields
+  `X-Forwarded-For`, `X-Forwarded-Proto` and `X-Forwarded-Host` pass as they came. From
+  anybody else they are taken off, and the address that connected is named in
+  `X-Forwarded-For`. `Forwarded` and `X-Real-IP` are taken off every request.
 - **Without encryption it connects only to this machine**, at an address it was handed as
   this machine's. With encryption it connects only where the certificate is the one it was
   handed the SHA-256 of, or, where it was handed none, one a public authority made out to
-  the address's name. A name is resolved for each connection, and connected to at the
-  addresses that answer gave.
+  the address's name, and never at a link-local, multicast or unspecified address. A name is
+  resolved for each connection, and connected to at the addresses that answer gave.
 - **Where it cannot connect within 5 seconds, it closes the connection unanswered.** Once a
   request is passed on, it waits for as long as whoever asked does, and ends the request
   there when they leave.
-- **It carries one request per connection**, and 256 at once from both ports together. One
-  more is answered `503`. Whoever connects has 10 seconds to send a whole head. The
-  connection is closed where they fall silent for 30 seconds while sending a body, or the
-  server takes nothing of what is sent to it for as long.
+- **It carries one request per connection**, and 128 at once from both ports together, of which
+  one client has at most 64. As many more wait up to 10 seconds for their turn, one client
+  having at most half of those too. Whoever gets none is answered `503`. Whoever connects has 10 seconds to send a whole head. The
+  connection is closed where they fall silent for 30 seconds while sending a body, where the
+  server takes nothing of what is sent to it for as long, where whoever asked reads nothing
+  of an answer for 4 hours, and where nobody says anything on a websocket for 5 minutes.
+- **It runs in 64 MiB.** The kernel holds little of each connection, and more of the sixteen
+  first whose answer is longer than 1 MiB, so a film from a server at a distance keeps up.
 - **It holds no credential, and its log says nothing of a request.**
 
 | | |
@@ -83,12 +92,14 @@ handed, and to no other, whatever it is asked.
 | `LINE_ADDRESS` | The one address, base URL included, such as `http://192.168.1.20:8096/films` |
 | `LINE_THIS_MACHINE` | This machine's addresses, separated by commas. It may be empty where the address is `https` |
 | `LINE_CERTIFICATE_SHA256` | Optional, for an `https` address: the SHA-256 of the one certificate accepted there, in lower-case hexadecimal |
+| `LINE_GUARD` | Optional: the one address the stack's guarded door asks from |
 | `LINE_PORT`, `LINE_TLS_PORT` | The two ports it listens on, the second encrypted |
 | `LINE_CERTIFICATE` | The path of the PKCS#12, with an empty password, holding the certificate the encrypted port presents. It is read again at each handshake |
 | Privilege | None. It runs as any user, with every capability dropped and a read-only root, and publishes no port |
 
-It refuses to start where one of these but the optional one is missing, or any does not read,
-and says which.
+It refuses to start where one of these but the optional ones is missing, where any does not
+read or an address is not written in full, and where the address stands for the line itself.
+It says which.
 
 ## Building and testing
 

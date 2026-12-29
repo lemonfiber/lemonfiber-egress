@@ -674,7 +674,7 @@ async fn a_page_of_a_hundred_posters_is_answered_whole_over_encryption_on_both_s
         .map(|poster| {
             let asking = Arc::clone(&asking);
             tokio::spawn(async move {
-                let mut stream = asking.connected().await?;
+                let mut stream = asking.connected().await?.stream;
                 let request = format!("GET /{poster} HTTP/1.1\r\nHost: media\r\n\r\n");
                 stream.write_all(request.as_bytes()).await?;
                 let mut answer = String::new();
@@ -913,7 +913,7 @@ async fn one_client_behind_the_door_leaves_places_for_the_others() -> Tested {
     let server = a_film(&more).await?;
     let there = reaching(&format!("http://{}", server.at), None)?;
     let line = Line::new(there, Kept::default().saying()).behind(Some("127.0.0.1".parse()?));
-    let line = Running::carrying(line, Places::of(4, 1, 0).each(1)).await?;
+    let line = Running::carrying(line, Places::sized(4, 0, 1, 1, 0)).await?;
     let mut films = Vec::new();
     for (client, status) in [
         ("X-Forwarded-For: 10.0.0.1", "200"),
@@ -981,5 +981,82 @@ async fn a_websocket_nobody_speaks_on_is_closed_and_one_somebody_speaks_on_is_no
     let from = Instant::now();
     assert_eq!(timeout(SOON, stream.read(&mut [0_u8; 1])).await??, 0);
     assert!(from.elapsed() >= idle / 2);
+    Ok(())
+}
+
+/// How many more long answers `line` has a place for, holding each until all are counted.
+fn roomy(line: &Running) -> usize {
+    let held: Vec<_> = std::iter::from_fn(|| line.places.roomy()).collect();
+    held.len()
+}
+
+#[tokio::test]
+async fn a_long_answer_is_carried_in_large_buffers_while_there_is_a_place_for_it() -> Tested {
+    let more = Kept::default();
+    let film = more.clone();
+    let server = Server::doing(None, move |mut stream, _| {
+        let film = film.clone();
+        async move {
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\n\r\nhello").await;
+            while film.all().is_empty() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+    })
+    .await?;
+    let line = Running::before(&server).await?;
+    let left = || roomy(&line);
+    let all = left();
+    let mut film = TcpStream::connect(line.at).await?;
+    film.write_all(b"GET / HTTP/1.1\r\nHost: media\r\n\r\n")
+        .await?;
+    timeout(SOON, head_of(&mut film)).await?;
+    assert_eq!(left(), all - 1);
+    more.keep("more");
+    timeout(SOON, film.read_to_end(&mut Vec::new())).await??;
+    until(|| left() == all).await?;
+
+    let server = Server::doing(None, |mut stream, _| async move {
+        let _ = stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1048575\r\n\r\n")
+            .await;
+        tokio::time::sleep(SOON).await;
+    })
+    .await?;
+    let line = Running::before(&server).await?;
+    let mut poster = TcpStream::connect(line.at).await?;
+    poster
+        .write_all(b"GET / HTTP/1.1\r\nHost: media\r\n\r\n")
+        .await?;
+    timeout(SOON, head_of(&mut poster)).await?;
+    assert_eq!(roomy(&line), all);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_request_whose_turn_comes_is_carried_and_one_whose_turn_does_not_is_told() -> Tested {
+    for (patience, status) in [(SOON, "200"), (Duration::from_millis(100), "503")] {
+        let more = Kept::default();
+        let server = a_film(&more).await?;
+        let there = reaching(&format!("http://{}", server.at), None)?;
+        let mut places = Places::sized(1, 2, 1, 1, 0);
+        places.patience = patience;
+        let line = Running::carrying(Line::new(there, Kept::default().saying()), places).await?;
+        let mut film = TcpStream::connect(line.at).await?;
+        film.write_all(b"GET / HTTP/1.1\r\nHost: media\r\n\r\n")
+            .await?;
+        timeout(SOON, head_of(&mut film)).await?;
+        let ending = async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert_eq!(server.opened(), 1);
+            more.keep("more");
+        };
+        let (answer, ()) = tokio::join!(line.got("/"), ending);
+        let answer = answer?;
+        assert!(
+            answer.starts_with(&format!("HTTP/1.1 {status} ")),
+            "{answer}"
+        );
+    }
     Ok(())
 }
