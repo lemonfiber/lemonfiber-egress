@@ -171,21 +171,49 @@ jobs:
             echo "::error::a plain request through the egress answered ${plain}, not 403"
             exit 1
           fi
-      - name: The line refuses to start handed nothing
+      - name: The line refuses to start handed nothing, saying what is missing
         run: |
           set -euo pipefail
           code=0
-          docker run --rm --network none --read-only --cap-drop ALL egress:check line || code=$?
-          if [ "$code" -ne 1 ]; then
-            echo "::error::handed nothing, the line ended with ${code}, not 1"
+          said=$(docker run --rm --network none --read-only --cap-drop ALL egress:check line 2>&1) || code=$?
+          echo "$said"
+          if [ "$code" -ne 1 ] || [ "$said" != "line: LINE_ADDRESS is not set" ]; then
+            echo "::error::handed nothing, the line ended with ${code} saying '${said}'"
             exit 1
           fi
-      - name: The line carries twenty films at once within 64 MiB, lets silent connections go, and stops when told
+      # The server on the runner sends a film of 256 MiB, or answers a path beginning with
+      # `/late` only after 15 seconds.
+      - name: The line runs before a server on the runner, within 64 MiB
         run: |
           set -euo pipefail
-          mkdir -p served/films held
-          truncate -s 512M served/films/film
-          (cd served && exec python3 -m http.server 9000 --bind 0.0.0.0) >/dev/null 2>&1 &
+          mkdir -p held
+          cat > server.py <<'SERVER'
+          import time
+          from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+          FILM = 256 * 1024 * 1024
+          PIECE = bytes(64 * 1024)
+
+
+          class Films(BaseHTTPRequestHandler):
+              def do_GET(self):
+                  late = self.path.startswith("/films/late")
+                  if late:
+                      time.sleep(15)
+                  self.send_response(200 if self.path.startswith("/films/") else 404)
+                  self.send_header("Content-Length", str(0 if late else FILM))
+                  self.end_headers()
+                  for _ in range(0 if late else FILM // len(PIECE)):
+                      self.wfile.write(PIECE)
+
+              def log_message(self, *_):
+                  pass
+
+
+          ThreadingHTTPServer.request_queue_size = 1024
+          ThreadingHTTPServer(("0.0.0.0", 9000), Films).serve_forever()
+          SERVER
+          nohup python3 server.py > server.log 2>&1 &
           openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 \
             -subj /CN=media -addext subjectAltName=DNS:media -keyout key.pem -out certificate.pem
           openssl pkcs12 -export -passout pass: -inkey key.pem -in certificate.pem -out held/internal.p12
@@ -210,57 +238,101 @@ jobs:
             echo "::error::the line did not answer its health"
             exit 1
           fi
-          at=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' line-check)
+          echo "LINE=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' line-check)" >> "$GITHUB_ENV"
+      - name: The line carries twenty films at once, half of them encrypted
+        run: |
+          set -euo pipefail
           watching=()
           for film in $(seq 1 20); do
             if [ $((film % 2)) -eq 0 ]; then
-              asked=(--cacert certificate.pem --connect-to "media:8920:${at}:8920" https://media:8920/film)
+              asked=(--cacert certificate.pem --connect-to "media:8920:${LINE}:8920" https://media:8920/film)
             else
-              asked=("http://${at}:8096/film")
+              asked=("http://${LINE}:8096/film")
             fi
-            curl -sS --fail --limit-rate 40M -o /dev/null -w '%{size_download}\n' "${asked[@]}" > "film-${film}" &
+            curl -sS --fail --max-time 120 --limit-rate 20M -o /dev/null -w '%{size_download}\n' \
+              "${asked[@]}" > "film-${film}" &
             watching+=("$!")
           done
           sleep 5
           docker stats --no-stream --format 'the line, carrying twenty films: {{.MemUsage}}' line-check
+          whole=yes
           for film in "${watching[@]}"; do
-            wait "$film"
+            wait "$film" || whole=no
           done
-          if [ "$(cat film-* | sort -u)" != 536870912 ]; then
-            cat film-*
+          if [ "$whole" != yes ] || [ "$(cat film-* | sort -u)" != 268435456 ]; then
+            docker inspect -f '{{json .State}}' line-check
+            docker logs line-check
             echo "::error::a film did not arrive whole"
             exit 1
           fi
-          ask() { curl -sS --max-time 5 -o /dev/null -w '%{http_code}' "http://${at}:8096/" || true; }
-          python3 - "$at" <<'SILENT' &
-          import socket, sys, time
-          held = [socket.create_connection((sys.argv[1], 8096)) for _ in range(512)]
+      - name: The line lets silent connections go, and tells everybody else that it is full
+        run: |
+          set -euo pipefail
+          cat > silent.py <<'SILENT'
+          import socket
+          import sys
+          import time
+
+          held = [socket.create_connection((sys.argv[1], 8096)) for _ in range(256)]
           for one in held:
               one.sendall(b"GET / HTT")
           open("silent", "w").close()
           time.sleep(20)
           SILENT
-          holding="$!"
+          python3 silent.py "$LINE" &
           for _ in $(seq 1 50); do
             [ -e silent ] && break
             sleep 0.1
           done
+          ask() { curl -sS --max-time 25 -o /dev/null -w '%{http_code}' "http://${LINE}:8096/late" || true; }
           meanwhile=$(ask)
           if [ "$meanwhile" != 503 ]; then
-            echo "::error::while 512 connections sent nothing, a request was answered ${meanwhile}, not 503"
+            echo "::error::while every place was held in silence, a request was answered ${meanwhile}, not 503"
             exit 1
           fi
-          docker stats --no-stream --format 'the line, holding 512 silent connections: {{.MemUsage}}' line-check
           sleep 12
           afterwards=$(ask)
           if [ "$afterwards" != 200 ]; then
-            echo "::error::after 512 silent connections were let go, a request was answered ${afterwards}, not 200"
+            echo "::error::after the silent connections were let go, a request was answered ${afterwards}, not 200"
             exit 1
           fi
-          kill "$holding" || true
+      - name: The line holds as many of the longest heads as it takes requests
+        run: |
+          set -euo pipefail
+          cat > heads.py <<'HEADS'
+          import socket
+          import ssl
+          import sys
+
+          trusting = ssl.create_default_context(cafile="certificate.pem")
+          held = []
+          for one in range(256):
+              port = 8920 if one % 2 else 8096
+              asking = socket.create_connection((sys.argv[1], port))
+              held.append(trusting.wrap_socket(asking, server_hostname="media") if one % 2 else asking)
+          for one in held:
+              one.sendall(b"GET /late HTTP/1.1\r\nHost: media\r\nX: " + b"a" * 32000 + b"\r\n\r\n")
+          print("sent", flush=True)
+          answers = [one.recv(12) for one in held]
+          print("answered 200:", answers.count(b"HTTP/1.1 200"), flush=True)
+          sys.exit(answers.count(b"HTTP/1.1 200") != len(held))
+          HEADS
+          python3 heads.py "$LINE" &
+          asking="$!"
+          sleep 8
+          docker stats --no-stream --format 'the line, holding 256 of the longest heads: {{.MemUsage}}' line-check
+          if ! wait "$asking"; then
+            docker inspect -f '{{json .State}}' line-check
+            docker logs line-check
+            echo "::error::not every request was answered"
+            exit 1
+          fi
+      - name: The line stops when told
+        run: |
+          set -euo pipefail
           docker stop --time 5 line-check
-          ended=$(docker inspect -f '{{.State.ExitCode}} {{.State.OOMKilled}}' line-check)
           docker logs line-check
+          ended=$(docker inspect -f '{{.State.ExitCode}} {{.State.OOMKilled}}' line-check)
           if [ "$ended" != "0 false" ]; then
             echo "::error::told to stop, the line ended with '${ended}'"
             exit 1

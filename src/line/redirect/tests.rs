@@ -29,6 +29,8 @@ fn a_redirect_within_the_server_becomes_a_path_without_its_host_or_base_url() ->
         ("http://media:8920/films/web/", "/web/"),
         ("//media:8920/films/web/", "/web/"),
         ("HTTP://MEDIA:8920", "/"),
+        ("http:other/x", "/other/x"),
+        ("http:/other/x", "/other/x"),
     ] {
         let led = led(
             "http://192.168.1.20:8096/films",
@@ -68,6 +70,12 @@ fn a_redirect_to_another_host_port_or_scheme_does_not_stay() -> Tested {
         "http://192.168.1.20:8096//other/",
         "http://192.168.1.20:8096/films//other/",
         "javascript:alert(1)",
+        "https:other/x",
+        "https:/other/x",
+        "https:///other/x",
+        "http:///other/x",
+        "blob:http://media:8096/x",
+        "http:/films//other/",
         "http://",
         "f\u{ef}lms",
     ] {

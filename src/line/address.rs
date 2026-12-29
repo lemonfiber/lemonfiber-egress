@@ -100,9 +100,10 @@ impl Address {
         format!("{}{target}", self.base)
     }
 
-    /// `target` without its base URL in front, or as it is where it does not begin with it.
+    /// `target` without its base URL in front, or as it is where it does not begin with one.
     pub(crate) fn without_base(&self, target: &str) -> String {
-        match target.strip_prefix(self.base.as_str()) {
+        let rest = target.strip_prefix(self.base.as_str());
+        match rest.filter(|_| !self.base.is_empty()) {
             Some(rest) if rest.starts_with('/') => rest.to_owned(),
             Some(rest) if rest.is_empty() || rest.starts_with(['?', '#']) => format!("/{rest}"),
             _ => target.to_owned(),

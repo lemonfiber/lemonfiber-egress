@@ -60,7 +60,7 @@ handed, and to no other, whatever it is asked.
   anything but a websocket is not asked for.
 - **It refuses what is not a plain request for a path**, and opens no connection for it: a
   whole address, `CONNECT`, a path with a `.` or `..` step, two hosts, or a length that can
-  be read two ways is answered `400`, and a head over 64 KiB or 100 fields `431`.
+  be read two ways is answered `400`, and a head over 32 KiB or 100 fields `431`.
 - **It follows no redirect.** One within that server is passed on as a path, without its host
   and its base URL. One to anywhere else is answered `502`.
 - **Without encryption it connects only to this machine**, at an address it was handed as
@@ -71,9 +71,10 @@ handed, and to no other, whatever it is asked.
 - **Where it cannot connect within 5 seconds, it closes the connection unanswered.** Once a
   request is passed on, it waits for as long as whoever asked does, and ends the request
   there when they leave.
-- **It carries one request per connection**, and 512 at once from both ports together. One
-  more is answered `503`. Whoever connects has 10 seconds to send a whole head, and may fall
-  silent for no longer than 30 while sending a body.
+- **It carries one request per connection**, and 256 at once from both ports together. One
+  more is answered `503`. Whoever connects has 10 seconds to send a whole head. The
+  connection is closed where they fall silent for 30 seconds while sending a body, or the
+  server takes nothing of what is sent to it for as long.
 - **It holds no credential, and its log says nothing of a request.**
 
 | | |
@@ -86,7 +87,8 @@ handed, and to no other, whatever it is asked.
 | `LINE_CERTIFICATE` | The path of the PKCS#12, with an empty password, holding the certificate the encrypted port presents. It is read again at each handshake |
 | Privilege | None. It runs as any user, with every capability dropped and a read-only root, and publishes no port |
 
-It refuses to start where any of these is missing or does not read, and says which.
+It refuses to start where one of these but the optional one is missing, or any does not read,
+and says which.
 
 ## Building and testing
 

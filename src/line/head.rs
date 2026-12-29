@@ -5,7 +5,7 @@ use percent_encoding::percent_decode;
 use tokio::io::{AsyncRead, AsyncReadExt};
 
 /// The most bytes a head may take.
-pub(crate) const LONGEST: usize = 64 * 1024;
+pub(crate) const LONGEST: usize = 32 * 1024;
 
 /// The most header fields a head may hold.
 pub(crate) const FIELDS: usize = 100;
@@ -14,7 +14,7 @@ pub(crate) const FIELDS: usize = 100;
 const LENGTH: usize = 18;
 
 /// How many times over a path may be percent-encoded and still be read.
-const ENCODED: usize = 2;
+const ENCODED: usize = 4;
 
 /// What ends a head.
 const END: &[u8] = b"\r\n\r\n";
@@ -125,7 +125,7 @@ pub(crate) fn climbs(path: &str) -> bool {
     for _ in 0..ENCODED {
         read = percent_decode(&read).collect();
     }
-    read.split(|byte| matches!(byte, b'/' | b'\\'))
+    read.split(|byte| matches!(byte, b'/' | b'\\' | b';'))
         .any(|step| step == b"." || step == b"..")
 }
 

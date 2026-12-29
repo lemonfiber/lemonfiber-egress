@@ -1,26 +1,20 @@
 //! The body of a request on its way to the server, given up where whoever sends it falls
 //! silent before its end.
 
-use std::future::Future as _;
 use std::io;
 use std::pin::Pin;
 use std::task::{Context, Poll};
-use std::time::Duration;
 
 use hyper::body::{Body, Frame, SizeHint};
-use tokio::time::{Instant, Sleep};
 
-/// How long whoever sends a body may send nothing of it while the server waits for more.
-pub(crate) const SILENT: Duration = Duration::from_secs(30);
+use crate::line::silence::{Silence, SILENT};
 
 /// A body as it arrives.
 pub(crate) struct Arriving<B> {
     /// The body.
     body: B,
-    /// When its silence has lasted too long.
-    over: Pin<Box<Sleep>>,
-    /// Whether it is silent.
-    silent: bool,
+    /// How long nothing of it arrived.
+    silence: Silence,
 }
 
 impl<B> Arriving<B> {
@@ -28,8 +22,7 @@ impl<B> Arriving<B> {
     pub(crate) fn new(body: B) -> Self {
         Self {
             body,
-            over: Box::pin(tokio::time::sleep(SILENT)),
-            silent: false,
+            silence: Silence::of(SILENT),
         }
     }
 }
@@ -46,18 +39,13 @@ where
         mut self: Pin<&mut Self>,
         context: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<B::Data>, io::Error>>> {
-        if let Poll::Ready(frame) = Pin::new(&mut self.body).poll_frame(context) {
-            self.silent = false;
-            return Poll::Ready(frame.map(|frame| frame.map_err(io::Error::other)));
-        }
-        if !self.silent {
-            self.silent = true;
-            self.over.as_mut().reset(Instant::now() + SILENT);
-        }
-        self.over
-            .as_mut()
-            .poll(context)
-            .map(|()| Some(Err(io::ErrorKind::TimedOut.into())))
+        let frame = Pin::new(&mut self.body).poll_frame(context);
+        self.silence
+            .unless(frame, context)
+            .map(|arrived| match arrived {
+                Ok(frame) => frame.map(|frame| frame.map_err(io::Error::other)),
+                Err(why) => Some(Err(why)),
+            })
     }
 
     fn is_end_stream(&self) -> bool {

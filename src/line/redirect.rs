@@ -29,22 +29,30 @@ pub(crate) fn stays(fields: &mut HeaderMap, address: &Address, host: &str) -> bo
 }
 
 /// `location` as a path on the server at `address`, which whoever asked calls `host`, or
-/// nothing where it leads anywhere else.
+/// nothing where it leads anywhere else, whichever scheme it is read under.
 fn on_the_server(location: &str, address: &Address, host: &str) -> Option<String> {
-    let at = |host: &str| Url::parse(&format!("{}://{host}/", address.scheme())).ok();
-    let (asked, own, nowhere) = (at(host)?, at(&address.authority())?, at(NOWHERE)?);
+    let at = |scheme: &str, host: &str| Url::parse(&format!("{scheme}://{host}/")).ok();
+    let asked = at(address.scheme(), host)?;
+    let own = at(address.scheme(), &address.authority())?;
+    let nowhere = at(address.scheme(), NOWHERE)?;
     let to = asked.join(location).ok()?;
-    if to.origin() != asked.origin() && to.origin() != own.origin() {
-        return None;
-    }
-    let names_a_host = nowhere.join(location).ok()?.origin() != nowhere.origin();
-    let path = if names_a_host {
+    let stays = to.scheme() == address.scheme()
+        && (to.origin() == asked.origin() || to.origin() == own.origin());
+    let whole =
+        Url::parse(location).is_ok() || nowhere.join(location).ok()?.origin() != nowhere.origin();
+    let path = address.without_base(if whole {
         &to[Position::BeforePath..]
     } else {
         location
-    };
-    let path = address.without_base(path);
-    (asked.join(&path).ok()?.origin() == asked.origin()).then_some(path)
+    });
+    let everywhere = ["http", "https"].iter().all(|scheme| {
+        at(scheme, host).is_some_and(|asked| {
+            asked
+                .join(&path)
+                .is_ok_and(|to| to.origin() == asked.origin())
+        })
+    });
+    (stays && everywhere).then_some(path)
 }
 
 #[cfg(test)]

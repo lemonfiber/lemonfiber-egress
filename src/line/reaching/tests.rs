@@ -127,14 +127,14 @@ async fn without_a_pin_only_a_certificate_vouched_for_and_made_out_to_the_name_i
         ("[::ffff:127.0.0.1]", false),
     ] {
         let roots = vouching(made.cert.der())?;
-        let reaching = Reaching::trusting(to(host)?, loopback(), None, names(), roots)?;
+        let reaching = Reaching::trusting(to(host)?, loopback()?, None, names(), roots)?;
         assert_eq!(
             answered(&reaching).await.unwrap_or_default(),
             vouched,
             "{host}"
         );
     }
-    let public = Reaching::to(to("media")?, loopback(), None, names())?;
+    let public = Reaching::to(to("media")?, loopback()?, None, names())?;
     assert!(answered(&public).await.is_err());
     assert_eq!(server.heads.all().len(), 1);
     Ok(())
@@ -143,7 +143,15 @@ async fn without_a_pin_only_a_certificate_vouched_for_and_made_out_to_the_name_i
 #[test]
 fn a_host_no_certificate_can_name_is_refused() -> Tested {
     let address = Address::read("https://a_-.example_-")?;
-    let refused = Reaching::to(address, loopback(), None, Names::standing_for(&[]));
+    let refused = Reaching::to(address, loopback()?, None, Names::standing_for(&[]));
     assert!(refused.is_err());
     Ok(())
+}
+
+#[test]
+fn why_encryption_could_not_be_set_up_is_said() {
+    let said = String::from(super::Unset(rustls::Error::General(
+        "no versions".to_owned(),
+    )));
+    assert!(said.starts_with("no encryption") && said.contains("no versions"));
 }

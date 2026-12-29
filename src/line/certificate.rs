@@ -8,12 +8,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use p12_keystore::{KeyStore, Pkcs12ImportPolicy};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
-use rustls::server::{ClientHello, ResolvesServerCert};
+use rustls::server::{ClientHello, NoServerSessionStorage, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
 use rustls::ServerConfig;
 use tokio_rustls::TlsAcceptor;
 
-use crate::line::reaching::sha256;
+use crate::line::reaching::{sha256, Unset};
 use crate::line::Saying;
 
 /// The password the core writes the PKCS#12 with.
@@ -77,7 +77,8 @@ impl ResolvesServerCert for Presented {
 }
 
 /// What agrees the encryption of a connection to the internal TLS port, presenting the
-/// certificate in `file`, and saying through `saying` where a later one does not read.
+/// certificate in `file` at every handshake, none being resumed, and saying through `saying`
+/// where a later one does not read.
 ///
 /// # Errors
 ///
@@ -95,9 +96,11 @@ pub(crate) fn presented(file: &Path, saying: Saying) -> Result<TlsAcceptor, Stri
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let mut config = ServerConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
-        .map_err(|why| format!("no encryption could be set up: {why}"))?
+        .map_err(Unset)?
         .with_no_client_auth()
         .with_cert_resolver(Arc::new(presented));
+    config.session_storage = Arc::new(NoServerSessionStorage {});
+    config.send_tls13_tickets = 0;
     config.alpn_protocols = vec![b"http/1.1".to_vec()];
     Ok(TlsAcceptor::from(Arc::new(config)))
 }

@@ -39,9 +39,8 @@ fn the_base_url_is_taken_off_once_and_only_where_the_path_begins_with_it() -> Te
         assert_eq!(films.without_base(path), without, "{path}");
     }
     let bare = Address::read("http://192.168.1.20")?;
-    for path in ["/web/", "/", "web", "?a"] {
-        let without = bare.without_base(path);
-        assert!(without == path || without == format!("/{path}"), "{path}");
+    for path in ["/web/", "/", "web", "?a", "#a", ""] {
+        assert_eq!(bare.without_base(path), path);
     }
     Ok(())
 }

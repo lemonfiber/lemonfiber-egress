@@ -16,6 +16,9 @@ const ONE_CONNECTION: [HeaderName; 6] = [
 /// The one protocol a connection is upgraded to.
 const WEBSOCKET: &str = "websocket";
 
+/// How a body whose length is not known beforehand is sent.
+const CHUNKED: &str = "chunked";
+
 /// What `Connection` says where a connection is upgraded.
 const UPGRADE: &str = "upgrade";
 
@@ -27,6 +30,17 @@ pub(crate) fn passed_on(fields: &mut HeaderMap) {
     for name in ONE_CONNECTION.iter().chain(&named) {
         fields.remove(name);
     }
+}
+
+/// Whether `fields` say their body is encoded for this connection in any way but in chunks.
+pub(crate) fn encoded(fields: &HeaderMap) -> bool {
+    let mut encodings = fields.get_all(header::TRANSFER_ENCODING).iter();
+    encodings.any(|encoding| !encoding.as_bytes().eq_ignore_ascii_case(CHUNKED.as_bytes()))
+}
+
+/// Have `fields` say their body is sent in chunks.
+pub(crate) fn in_chunks(fields: &mut HeaderMap) {
+    fields.insert(header::TRANSFER_ENCODING, HeaderValue::from_static(CHUNKED));
 }
 
 /// Whether `fields` upgrade the connection to a websocket, and to nothing else.

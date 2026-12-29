@@ -79,6 +79,8 @@ async fn a_request_for_anything_but_a_path_here_is_refused() {
         "GET /a/..\\b HTTP/1.1",
         "GET /a/..%5cb HTTP/1.1",
         "GET /a/%252e%252e/b HTTP/1.1",
+        "GET /a/%25252e%25252e/b HTTP/1.1",
+        "GET /a/..;/b HTTP/1.1",
         "GET /a b HTTP/1.1",
         "GET  / HTTP/1.1",
         "GET / HTTP/2.0",

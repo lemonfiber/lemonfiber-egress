@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::client::Resumption;
 use rustls::crypto::{verify_tls12_signature, verify_tls13_signature, CryptoProvider};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{ClientConfig, DigitallySignedStruct, RootCertStore, SignatureScheme};
@@ -77,7 +78,7 @@ impl Reaching {
         let encrypting = if address.encrypted() {
             let connector = trust(pin, roots)
                 .map(|config| TlsConnector::from(Arc::new(config)))
-                .map_err(|why| format!("no encryption could be set up: {why}"))?;
+                .map_err(Unset)?;
             let name = server_name(address.host())
                 .ok_or("the address's host is not one a certificate can name")?;
             Some((connector, name))
@@ -174,8 +175,8 @@ fn server_name(host: &Host) -> Option<ServerName<'static>> {
     }
 }
 
-/// How a connection is encrypted: with the one certificate `pin` is the SHA-256 of, or
-/// with one that `roots` vouch for.
+/// How a connection is encrypted, the certificate being judged at every handshake: with the
+/// one certificate `pin` is the SHA-256 of, or with one that `roots` vouch for.
 fn trust(pin: Option<String>, roots: RootCertStore) -> Result<ClientConfig, rustls::Error> {
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let config = ClientConfig::builder_with_provider(Arc::clone(&provider))
@@ -187,8 +188,19 @@ fn trust(pin: Option<String>, roots: RootCertStore) -> Result<ClientConfig, rust
             .with_custom_certificate_verifier(Arc::new(Pinned { pin, provider })),
     }
     .with_no_client_auth();
+    config.resumption = Resumption::disabled();
     config.alpn_protocols = vec![b"http/1.1".to_vec()];
     Ok(config)
+}
+
+/// Why encryption cannot be set up.
+#[derive(Debug)]
+pub(crate) struct Unset(pub(crate) rustls::Error);
+
+impl From<Unset> for String {
+    fn from(Unset(why): Unset) -> Self {
+        format!("no encryption could be set up: {why}")
+    }
 }
 
 /// The SHA-256 of `der`, a certificate's DER encoding, in lower-case hexadecimal.

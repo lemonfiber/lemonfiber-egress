@@ -7,8 +7,9 @@ use hyper::body::{Body, Frame};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
 use tokio::time::Instant;
 
-use super::{Arriving, SILENT};
+use super::Arriving;
 use crate::line::fixtures::Tested;
+use crate::line::silence::SILENT;
 
 /// A body arriving as a test sends it.
 struct Sent(UnboundedReceiver<Bytes>);

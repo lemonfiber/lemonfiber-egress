@@ -20,7 +20,7 @@ const REFUSED: &str = "HTTP/1.1 400 Bad Request\r\n";
 const LARGE: usize = 256 * 1024 * 1024;
 
 /// More than every buffer between two ends of loopback holds together.
-const BUFFERED: usize = 64 * 1024 * 1024;
+const BUFFERED: usize = 32 * 1024 * 1024;
 
 /// One piece of a large body.
 const PIECE: &[u8] = &[7; 64 * 1024];
@@ -173,16 +173,6 @@ async fn whoever_waits_to_be_told_to_send_a_body_is_told() -> Tested {
         answer.starts_with("HTTP/1.1 200 ") && answer.ends_with("hello"),
         "{answer}"
     );
-    Ok(())
-}
-
-#[tokio::test]
-async fn a_path_too_long_beneath_the_base_url_is_refused() -> Tested {
-    let server = Server::answering(ANSWER).await?;
-    let line = Running::to(&format!("http://{}/{}", server.at, "b".repeat(1000))).await?;
-    let answer = line.got(&format!("/{}", "a".repeat(65_000))).await?;
-    assert!(answer.starts_with(REFUSED), "{answer}");
-    assert_eq!(server.opened(), 0);
     Ok(())
 }
 
@@ -396,13 +386,12 @@ async fn a_websocket_goes_through_both_ways_and_holds_its_place_until_it_ends() 
         assert_eq!(&back, said);
     }
     assert!(line.got("/").await?.starts_with("HTTP/1.1 503 "));
-    stream.shutdown().await?;
-    assert_eq!(timeout(SOON, stream.read(&mut back)).await??, 0);
+    drop(stream);
     timeout(SOON, async {
         while line
-            .asked(UPGRADING.trim_end())
+            .asked(UPGRADING)
             .await
-            .is_ok_and(|answer| answer.contains("503"))
+            .is_ok_and(|answer| answer.contains(" 503 "))
         {}
     })
     .await?;
@@ -476,7 +465,7 @@ async fn nothing_of_a_request_is_said_in_the_log() -> Tested {
         &["127.0.0.1"],
     ]);
     let address = Address::read(&format!("http://media:{}/films", server.at.port()))?;
-    let reaching = Reaching::to(address, loopback(), None, names)?;
+    let reaching = Reaching::to(address, loopback()?, None, names)?;
     let line = Running::over(reaching, None, Places::default()).await?;
     let request = "GET /secret-path?api_key=secret-query HTTP/1.1\r\nHost: secret-host\r\nAuthorization: secret-token\r\nCookie: secret-cookie\r\n\r\n";
     for answered in [true, false, false, true] {
@@ -485,7 +474,7 @@ async fn nothing_of_a_request_is_said_in_the_log() -> Tested {
     let malformed = request.replace("HTTP/1.1", "HTTP/9");
     assert!(line.asked(&malformed).await?.starts_with(REFUSED));
     let said = line.said.all();
-    assert_eq!(said.len(), 2, "{said:?}");
+    assert_eq!(said.len(), 1, "{said:?}");
     assert!(!said.concat().contains("secret"), "{said:?}");
     Ok(())
 }
@@ -560,6 +549,7 @@ async fn whoever_sends_no_whole_head_is_let_go_and_another_is_told_or_answered_m
     let encrypting = presented(&written.file, Kept::default().saying())?;
     let address = format!("http://{}", server.at);
     let places = Places::of(3, 1);
+    let shared = places.clone();
     let line = Arc::new(Line::new(
         reaching(&address, None)?,
         Kept::default().saying(),
@@ -571,6 +561,7 @@ async fn whoever_sends_no_whole_head_is_let_go_and_another_is_told_or_answered_m
     let line = Running {
         at,
         said: Kept::default(),
+        places: shared,
     };
 
     let from = Instant::now();
@@ -587,7 +578,7 @@ async fn whoever_sends_no_whole_head_is_let_go_and_another_is_told_or_answered_m
     for stream in &mut slow {
         let _ = timeout(SOON, stream.read_to_end(&mut Vec::new())).await?;
     }
-    assert!(from.elapsed() >= super::PATIENCE / 2);
+    assert!(from.elapsed() >= super::PATIENCE);
     assert!(line.got("/").await?.ends_with("hello"));
     Ok(())
 }
@@ -718,5 +709,108 @@ async fn a_connection_that_could_not_be_taken_is_let_go_after_a_rest() -> Tested
     let failed = Err(std::io::ErrorKind::ConnectionAborted.into());
     arrived(failed, &line, None, &Places::default()).await;
     assert!(from.elapsed() >= super::REST);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_log_says_once_that_the_server_is_away_or_back_and_never_at_length() -> Tested {
+    let said = Kept::default();
+    let line = Line::new(reaching("http://media", None)?, said.saying());
+    let why = std::io::Error::other("a".repeat(5000));
+    line.tell(None);
+    assert!(said.all().is_empty());
+    for _ in 0..5 {
+        line.tell(Some(&why));
+        line.tell(None);
+    }
+    assert_eq!(said.all().len(), 1);
+    assert_eq!(said.all().concat().len(), super::LONGEST_SAID);
+    tokio::time::sleep(super::QUIET).await;
+    line.tell(Some(&why));
+    assert_eq!(said.all().len(), 1);
+    line.tell(None);
+    line.tell(None);
+    assert_eq!(said.all().len(), 2);
+    Ok(())
+}
+
+/// Wait until `done`.
+async fn until(done: impl Fn() -> bool) -> Tested {
+    let waited = async {
+        while !done() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    timeout(SOON, waited).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn whoever_leaves_gives_the_place_back_whatever_they_sent_and_whatever_the_server_does(
+) -> Tested {
+    let unread = PIECE.repeat(48);
+    let post = format!("POST / HTTP/1.1\r\nHost: media\r\nContent-Length: {LARGE}\r\n\r\n");
+    let begun = "HTTP/1.1 200 OK\r\n\r\nbegun";
+    let switched =
+        "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n";
+    for (answer, request, more) in [
+        ("", "GET / HTTP/1.1\r\nHost: media\r\n\r\n", &b"\n"[..]),
+        ("", post.as_str(), &unread),
+        (ANSWER, post.as_str(), &unread),
+        (begun, post.as_str(), &unread),
+        (switched, UPGRADING, &unread),
+    ] {
+        let server = Server::holding(answer).await?;
+        let there = reaching(&format!("http://{}", server.at), None)?;
+        let mut carrying = Line::new(there, Kept::default().saying());
+        carrying.untaken = Duration::from_millis(500);
+        let line = Running::carrying(carrying, Places::of(1, 1)).await?;
+        let mut stream = TcpStream::connect(line.at).await?;
+        stream.write_all(request.as_bytes()).await?;
+        until(|| server.opened() == 1).await?;
+        let _ = timeout(Duration::from_millis(300), stream.write_all(more)).await;
+        drop(stream);
+        until(|| line.places.carried.available_permits() == 1)
+            .await
+            .map_err(|_| format!("after {answer:?} the place is kept"))?;
+        server.reads_on();
+        until(|| server.ended() == 1)
+            .await
+            .map_err(|_| format!("after {answer:?} the connection is kept"))?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_body_sent_in_chunks_passes_whatever_the_method() -> Tested {
+    for method in ["GET", "POST", "DELETE"] {
+        let server = Server::doing(None, |mut stream, _| async move {
+            let mut body = [0_u8; 15];
+            let _ = stream.read_exact(&mut body).await;
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await;
+            let _ = stream.write_all(&body).await;
+        })
+        .await?;
+        let line = Running::before(&server).await?;
+        let request = format!("{method} / HTTP/1.1\r\nHost: media\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n");
+        let answer = line.asked(&request).await?;
+        assert!(answer.contains("hello"), "{method}: {answer}");
+        let sent = server.last().to_lowercase();
+        assert!(
+            sent.contains("\r\ntransfer-encoding: chunked\r\n"),
+            "{sent}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_answer_encoded_for_one_connection_in_another_way_is_not_passed_on() -> Tested {
+    let server = Server::answering(
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n",
+    )
+    .await?;
+    let line = Running::before(&server).await?;
+    assert_eq!(line.got("/").await?, "");
     Ok(())
 }

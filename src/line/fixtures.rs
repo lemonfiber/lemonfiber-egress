@@ -5,7 +5,8 @@ use std::error::Error;
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -59,10 +60,16 @@ impl Kept {
     }
 }
 
+/// What a server does with a connection, once it was sent a head there.
+type Doing =
+    Arc<dyn Fn(Box<dyn Duplex>, String) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
+
 /// A server, how many connections it was opened, and each head it was sent.
 pub(crate) struct Server {
     pub(crate) at: SocketAddr,
     opened: Arc<AtomicUsize>,
+    ended: Arc<AtomicUsize>,
+    reading: Arc<AtomicBool>,
     pub(crate) heads: Kept,
 }
 
@@ -73,9 +80,15 @@ impl Server {
         with: W,
     ) -> Result<Self, Box<dyn Error>>
     where
-        W: Fn(Box<dyn Duplex>, String) -> F + Clone + Send + 'static,
-        F: Future<Output = ()> + Send,
+        W: Fn(Box<dyn Duplex>, String) -> F + Send + Sync + 'static,
+        F: Future<Output = ()> + Send + 'static,
     {
+        let with: Doing = Arc::new(move |stream, head| Box::pin(with(stream, head)));
+        Self::with(encrypting, with).await
+    }
+
+    /// A server doing `with` each connection, encrypted by `encrypting` if given.
+    async fn with(encrypting: Option<TlsAcceptor>, with: Doing) -> Result<Self, Box<dyn Error>> {
         let listener = listening().await?;
         let at = listener.local_addr()?;
         let (opened, heads) = (Arc::new(AtomicUsize::new(0)), Kept::default());
@@ -84,7 +97,8 @@ impl Server {
             loop {
                 let taken = listener.accept().await;
                 counted.fetch_add(1, Ordering::SeqCst);
-                let (encrypting, with, kept) = (encrypting.clone(), with.clone(), kept.clone());
+                let (encrypting, with, kept) =
+                    (encrypting.clone(), Arc::clone(&with), kept.clone());
                 tokio::spawn(async move {
                     let (stream, _) = taken?;
                     let mut stream: Box<dyn Duplex> = match encrypting {
@@ -98,7 +112,13 @@ impl Server {
                 });
             }
         });
-        Ok(Self { at, opened, heads })
+        Ok(Self {
+            at,
+            opened,
+            ended: Arc::default(),
+            reading: Arc::default(),
+            heads,
+        })
     }
 
     /// A server answering every request with `answer`.
@@ -120,6 +140,51 @@ impl Server {
             }
         })
         .await
+    }
+
+    /// A server that answers every request with `answer` and reads nothing after its head
+    /// until [`Server::reads_on`], from when it reads until the other end is gone.
+    pub(crate) async fn holding(answer: &'static str) -> std::io::Result<Self> {
+        let listener = listening().await?;
+        let held = Self {
+            at: listener.local_addr()?,
+            opened: Arc::default(),
+            ended: Arc::default(),
+            reading: Arc::default(),
+            heads: Kept::default(),
+        };
+        let (opened, ended) = (Arc::clone(&held.opened), Arc::clone(&held.ended));
+        let reading = Arc::clone(&held.reading);
+        tokio::spawn(async move {
+            loop {
+                let taken = listener.accept().await;
+                let (opened, ended) = (Arc::clone(&opened), Arc::clone(&ended));
+                let reading = Arc::clone(&reading);
+                tokio::spawn(async move {
+                    let (mut stream, _) = taken?;
+                    opened.fetch_add(1, Ordering::SeqCst);
+                    head_of(&mut stream).await;
+                    stream.write_all(answer.as_bytes()).await?;
+                    while !reading.load(Ordering::SeqCst) {
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
+                    let _ = tokio::io::copy(&mut stream, &mut tokio::io::sink()).await;
+                    ended.fetch_add(1, Ordering::SeqCst);
+                    std::io::Result::Ok(())
+                });
+            }
+        });
+        Ok(held)
+    }
+
+    /// Have it read on what it was sent on each connection it holds.
+    pub(crate) fn reads_on(&self) {
+        self.reading.store(true, Ordering::SeqCst);
+    }
+
+    /// How many connections it held and saw end.
+    pub(crate) fn ended(&self) -> usize {
+        self.ended.load(Ordering::SeqCst)
     }
 
     /// How many connections it was opened.
@@ -170,15 +235,15 @@ impl Resolver for Names {
 }
 
 /// This machine, as the line is handed it.
-pub(crate) fn loopback() -> Machine {
-    Machine::of(&["127.0.0.1"]).unwrap_or_else(|_| unreachable!())
+pub(crate) fn loopback() -> Result<Machine, &'static str> {
+    Machine::of(&["127.0.0.1"])
 }
 
 /// What reaches `address` with loopback as this machine and each name standing there.
 pub(crate) fn reaching(address: &str, pin: Option<String>) -> Result<Reaching, Box<dyn Error>> {
     let names = Names::standing_for(&[&["127.0.0.1"]]);
     let address = Address::read(address)?;
-    let reaching = Reaching::to(address, loopback(), pin, names)?;
+    let reaching = Reaching::to(address, loopback()?, pin, names)?;
     Ok(reaching)
 }
 
@@ -186,6 +251,7 @@ pub(crate) fn reaching(address: &str, pin: Option<String>) -> Result<Reaching, B
 pub(crate) struct Running {
     pub(crate) at: SocketAddr,
     pub(crate) said: Kept,
+    pub(crate) places: Places,
 }
 
 impl Running {
@@ -209,8 +275,20 @@ impl Running {
         let at = listener.local_addr()?;
         let said = Kept::default();
         let line = Arc::new(Line::new(reaching, said.saying()));
-        tokio::spawn(serve(listener, line, encrypting, places));
-        Ok(Self { at, said })
+        tokio::spawn(serve(listener, line, encrypting, places.clone()));
+        Ok(Self { at, said, places })
+    }
+
+    /// `line` itself, unencrypted, with `places`.
+    pub(crate) async fn carrying(line: Line, places: Places) -> std::io::Result<Self> {
+        let listener = listening().await?;
+        let at = listener.local_addr()?;
+        tokio::spawn(serve(listener, Arc::new(line), None, places.clone()));
+        Ok(Self {
+            at,
+            said: Kept::default(),
+            places,
+        })
     }
 
     /// Everything the line answers `request` with until it closes.
