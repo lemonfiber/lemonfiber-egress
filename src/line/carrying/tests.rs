@@ -815,9 +815,9 @@ async fn an_answer_encoded_for_one_connection_in_another_way_is_not_passed_on() 
 async fn whoever_says_they_send_nothing_more_is_still_answered() -> Tested {
     let server = Server::doing(None, |mut stream, _| async move {
         tokio::time::sleep(Duration::from_secs(3)).await;
-        let _ = stream.write_all(b"HTTP/1.1 200 OK\r\n\r\nhel").await;
+        let _ = stream.write_all(b"HTTP/1.1 200 OK\r\n\r\nhe").await;
         tokio::time::sleep(Duration::from_secs(3)).await;
-        let _ = stream.write_all(b"lo").await;
+        let _ = stream.write_all(b"llo").await;
     })
     .await?;
     let line = Running::before(&server).await?;
@@ -828,7 +828,7 @@ async fn whoever_says_they_send_nothing_more_is_still_answered() -> Tested {
     stream.shutdown().await?;
     let mut answer = String::new();
     timeout(SOON, stream.read_to_string(&mut answer)).await??;
-    assert!(answer.contains("hel\r\n2\r\nlo\r\n0\r\n"), "{answer}");
+    assert!(answer.contains("he\r\n3\r\nllo\r\n0\r\n"), "{answer}");
     Ok(())
 }
 
