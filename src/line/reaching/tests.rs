@@ -245,19 +245,23 @@ async fn a_name_server_that_never_answers_is_asked_by_no_more_than_a_few() -> Te
 }
 
 #[tokio::test]
-async fn the_kernel_holds_little_of_a_connection_and_more_of_one_with_a_long_answer() -> Tested {
+async fn the_kernel_holds_little_of_a_connection_once_told() -> Tested {
     let server = Server::answering(ANSWER).await?;
     let connected = plainly("127.0.0.1", &server, &["127.0.0.1"], &[])?
         .connected()
         .await?;
+    let least = 2 * super::SMALL;
     let held = |socket: &socket2::Socket| {
         std::io::Result::Ok((socket.recv_buffer_size()?, socket.send_buffer_size()?))
     };
     let (received, sent) = held(&connected.socket)?;
-    assert!(received <= 2 * super::SMALL && sent <= 2 * super::SMALL);
-    super::roomy(&connected.socket);
+    assert!(
+        received > least && sent >= super::SMALL,
+        "{received} {sent}"
+    );
+    super::small(&connected.socket);
     let (received, sent) = held(&connected.socket)?;
-    assert!(received >= super::LARGE && sent >= super::LARGE);
+    assert!(received <= least && sent <= least, "{received} {sent}");
     drop(connected);
     Ok(())
 }

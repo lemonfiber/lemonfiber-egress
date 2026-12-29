@@ -236,7 +236,7 @@ jobs:
           SERVER
           nohup python3 server.py > server.log 2>&1 &
           cat > line.sh <<'LINE'
-          # line.sh <name> <variable>...: run the line under 64 MiB and write where it stands.
+          # line.sh <name> <variable>...: run the line under 160 MiB and write where it stands.
           set -euo pipefail
           name="$1"
           shift
@@ -244,8 +244,9 @@ jobs:
           for one in "$@"; do
             handed+=(-e "$one")
           done
+          limits=(--sysctl "net.ipv4.tcp_rmem=4096 131072 2097152" --sysctl "net.ipv4.tcp_wmem=4096 16384 2097152")
           docker run -d --name "$name" --read-only --cap-drop ALL --user 4321:4321 \
-            --security-opt no-new-privileges --memory 64m --memory-swap 64m \
+            --security-opt no-new-privileges --memory 160m --memory-swap 160m "${limits[@]}" \
             -v "${PWD}/held:/held:ro" -e LINE_THIS_MACHINE=172.17.0.1 -e LINE_GUARD=172.17.0.1 \
             -e LINE_PORT=8096 -e LINE_TLS_PORT=8920 -e LINE_CERTIFICATE=/held/internal.p12 \
             "${handed[@]}" egress:check line > /dev/null
@@ -276,13 +277,51 @@ jobs:
             sleep 0.05
           done
           echo "$1 held at most $((most / 1024)) KiB:${kinds:-}"
+          if [ "$most" -gt $((128 * 1024 * 1024)) ]; then
+            echo "::error::$1 came within a fifth of the 160 MiB it may hold"
+            exit 1
+          fi
           HELD
           echo "LINE=$(bash line.sh line-check LINE_ADDRESS=http://172.17.0.1:9000/films/)" >> "$GITHUB_ENV"
+      - name: What the line's kernel settings are stays inside its container
+        run: |
+          set -euo pipefail
+          read_both() { "$@" cat /proc/sys/net/ipv4/tcp_rmem /proc/sys/net/ipv4/tcp_wmem | tr -s '\t\n' ' '; }
+          here=$(read_both env)
+          docker run -d --name beside busybox sleep 600 > /dev/null
+          before=$(read_both docker exec beside)
+          docker run -d --name limited --read-only --cap-drop ALL --user 4321:4321 \
+            --security-opt no-new-privileges --sysctl "net.ipv4.tcp_rmem=4096 131072 2097152" \
+            --sysctl "net.ipv4.tcp_wmem=4096 16384 2097152" busybox sleep 600 > /dev/null
+          limited=$(read_both docker exec limited)
+          meanwhile=$(read_both docker run --rm busybox)
+          echo "limited: ${limited}; this machine: ${here}; beside it: ${before}"
+          if [ "$limited" != "4096 131072 2097152 4096 16384 2097152 " ]; then
+            echo "::error::the container's own settings are ${limited}"
+            exit 1
+          fi
+          if [ "$(read_both env)" != "$here" ] || [ "$(read_both docker exec beside)" != "$before" ] ||
+            [ "$meanwhile" != "$before" ]; then
+            echo "::error::one container's settings changed those of the machine or of another container"
+            exit 1
+          fi
+          docker rm -fv beside limited > /dev/null
+      - name: The line does not start where its kernel settings are missing, and says what to set
+        run: |
+          set -euo pipefail
+          said=$(docker run --rm -v "${PWD}/held:/held:ro" -e LINE_ADDRESS=http://172.17.0.1:9000 \
+            -e LINE_THIS_MACHINE=172.17.0.1 -e LINE_PORT=8096 -e LINE_TLS_PORT=8920 \
+            -e LINE_CERTIFICATE=/held/internal.p12 egress:check line 2>&1) && started=yes || started=no
+          echo "$said"
+          if [ "$started" != no ] || [[ "$said" != *'--sysctl "net.ipv4.tcp_rmem=4096 131072 2097152"'* ]]; then
+            echo "::error::the line started, or did not say what to set"
+            exit 1
+          fi
       - name: The line carries twenty films at once, half of them encrypted
         run: |
           set -euo pipefail
           bash held.sh line-check 10 &
-          watching=()
+          watching=("$!")
           for film in $(seq 1 20); do
             if [ $((film % 2)) -eq 0 ]; then
               asked=(--cacert certificate.pem --connect-to "media:8920:${LINE}:8920" https://media:8920/film)

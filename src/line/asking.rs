@@ -13,7 +13,7 @@ use tokio::io::{AsyncRead, AsyncWrite, Interest, ReadBuf};
 use tokio::net::TcpStream;
 use tokio::time::Instant;
 
-use crate::line::reaching::{kept, roomy};
+use crate::line::reaching::{kept, small};
 
 /// How long after one look at a connection with something to read the next is taken.
 const LOOK: Duration = Duration::from_secs(1);
@@ -59,9 +59,9 @@ impl Asker {
         }
     }
 
-    /// Have the kernel hold as much for them as a long answer needs.
-    pub(crate) fn roomy(&self) {
-        roomy(&SockRef::from(&self.stream));
+    /// Have the kernel hold little for them from now on.
+    pub(crate) fn small(&self) {
+        small(&SockRef::from(&self.stream));
     }
 
     /// When something was last written to them.

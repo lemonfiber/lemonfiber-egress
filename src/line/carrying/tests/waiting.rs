@@ -140,10 +140,12 @@ fn roomy(line: &Running) -> usize {
 
 #[tokio::test]
 async fn a_long_answer_is_carried_in_large_buffers_while_there_is_a_place_for_it() -> Tested {
-    for (length, taken) in [
-        ("", 1),
-        ("Content-Length: 1048576\r\n", 1),
-        ("Content-Length: 1048575\r\n", 0),
+    let sending = "Content-Length: 1\r\n\r\na";
+    for (length, rest, taken) in [
+        ("", "\r\n", 1),
+        ("Content-Length: 1048576\r\n", "\r\n", 1),
+        ("Content-Length: 1048575\r\n", "\r\n", 0),
+        ("", sending, 0),
     ] {
         let over = Kept::default();
         let ending = over.clone();
@@ -159,10 +161,10 @@ async fn a_long_answer_is_carried_in_large_buffers_while_there_is_a_place_for_it
         let line = Running::before(&server).await?;
         let all = roomy(&line);
         let mut film = TcpStream::connect(line.at).await?;
-        film.write_all(b"GET / HTTP/1.1\r\nHost: media\r\n\r\n")
-            .await?;
+        let asked = format!("GET / HTTP/1.1\r\nHost: media\r\n{rest}");
+        film.write_all(asked.as_bytes()).await?;
         timeout(SOON, head_of(&mut film)).await?;
-        assert_eq!(roomy(&line), all - taken, "{length}");
+        assert_eq!(roomy(&line), all - taken, "{length}{rest}");
         over.keep("over");
         until(|| roomy(&line) == all).await?;
     }

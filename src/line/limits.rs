@@ -44,13 +44,14 @@ pub(crate) const IDLE: Duration = Duration::from_mins(5);
 /// How many bytes make an answer a long one, as is one that does not say how long it is.
 pub(crate) const LONG: u64 = 1024 * 1024;
 
-/// The bytes the kernel is asked to hold in each direction of a connection, of which it
-/// keeps twice as many. Left to itself it holds megabytes, all of them the line's.
+/// The bytes the kernel is asked to hold in each direction of every other connection, of
+/// which it keeps twice as many.
 pub(crate) const SMALL: usize = 16 * 1024;
 
-/// The same of one a long answer is carried on, so a server at a distance is not waited
-/// for after every few bytes.
-pub(crate) const LARGE: usize = 208 * 1024;
+/// The most bytes the kernel grows each direction of a connection to while a long answer is
+/// carried on it, so a server at a distance is not waited for after every few bytes. The
+/// container sets it, and the line does not start where it is set otherwise.
+pub(crate) const GROWN: usize = 2 * 1024 * 1024;
 
 /// The most bytes held encrypted, or not yet encrypted, of what is sent on a connection.
 pub(crate) const HELD_ENCRYPTED: usize = 16 * 1024;

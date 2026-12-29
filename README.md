@@ -83,8 +83,10 @@ handed, and to no other, whatever it is asked.
   connection is closed where they fall silent for 30 seconds while sending a body, where the
   server takes nothing of what is sent to it for as long, where whoever asked reads nothing
   of an answer for 4 hours, and where nobody says anything on a websocket for 5 minutes.
-- **It runs in 64 MiB.** The kernel holds little of each connection, and more of the sixteen
-  first whose answer is longer than 1 MiB, so a film from a server at a distance keeps up.
+- **It runs in 160 MiB.** The kernel holds little of each connection. For up to sixteen answers
+  of 1 MiB or more at once it grows each direction to at most 2 MiB, so a film from a server at
+  a distance keeps up. The two kernel settings below say so, and the line does not start where
+  they say otherwise.
 - **It holds no credential, and its log says nothing of a request.**
 
 | | |
@@ -95,6 +97,8 @@ handed, and to no other, whatever it is asked.
 | `LINE_CERTIFICATE_SHA256` | Optional, for an `https` address: the SHA-256 of the one certificate accepted there, in lower-case hexadecimal |
 | `LINE_GUARD` | Optional: the one address the stack's guarded door asks from |
 | `LINE_PORT`, `LINE_TLS_PORT` | The two ports it listens on, the second encrypted |
+| Kernel settings | `net.ipv4.tcp_rmem=4096 131072 2097152` and `net.ipv4.tcp_wmem=4096 16384 2097152`, as `--sysctl` of its container, which needs a network of its own |
+| Memory | A limit of 160 MiB |
 | `LINE_CERTIFICATE` | The path of the PKCS#12, with an empty password, holding the certificate the encrypted port presents. It is read again at each handshake |
 | Privilege | None. It runs as any user, with every capability dropped and a read-only root, and publishes no port |
 

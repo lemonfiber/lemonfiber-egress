@@ -21,7 +21,7 @@ use url::Host;
 use lemonfiber_ports::resolve::Resolver;
 
 use crate::line::address::Address;
-use crate::line::limits::{HELD_ENCRYPTED, LARGE, SMALL};
+use crate::line::limits::{HELD_ENCRYPTED, SMALL};
 use crate::machine::Machine;
 
 /// How long connecting may take, the name looked up and the encryption agreed included.
@@ -233,24 +233,17 @@ pub(crate) async fn presents(at: SocketAddr, pin: String) -> io::Result<()> {
     connecting.await.map(drop)
 }
 
-/// Have `stream` send at once what it is given, notice an end that is no longer there, and
-/// hold little.
+/// Have `stream` send at once what it is given, and notice an end that is no longer there.
 pub(crate) fn kept(stream: &TcpStream) {
     let _ = stream.set_nodelay(true);
     let asking = TcpKeepalive::new().with_time(SILENT).with_interval(AGAIN);
     let _ = SockRef::from(stream).set_tcp_keepalive(&asking);
-    holding(&SockRef::from(stream), SMALL);
 }
 
-/// Have the kernel hold as much of `socket` as a long answer needs.
-pub(crate) fn roomy(socket: &Socket) {
-    holding(socket, LARGE);
-}
-
-/// Have the kernel hold `bytes` in each direction of `socket`.
-fn holding(socket: &Socket, bytes: usize) {
-    let _ = socket.set_recv_buffer_size(bytes);
-    let _ = socket.set_send_buffer_size(bytes);
+/// Have the kernel hold little of `socket` from now on, however much is sent on it.
+pub(crate) fn small(socket: &Socket) {
+    let _ = socket.set_recv_buffer_size(SMALL);
+    let _ = socket.set_send_buffer_size(SMALL);
 }
 
 /// Whether a server can stand at `ip`: not one inside this container, nor one of a link

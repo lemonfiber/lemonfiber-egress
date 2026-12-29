@@ -33,7 +33,7 @@ use crate::line::limits::{
     FIELDS, HELD_ENCRYPTED, IDLE, LONG, LONGEST_HEAD, PATIENCE, SILENT, TURN, UNREAD,
 };
 use crate::line::places::{Place, Places, Share, Turn};
-use crate::line::reaching::{roomy, Connected, Duplex, Reaching};
+use crate::line::reaching::{small, Connected, Duplex, Reaching};
 use crate::line::taking::Taking;
 use crate::line::{fields, head, redirect, Saying};
 
@@ -187,9 +187,12 @@ impl Line {
             return Ok(no_turn());
         }
         *leaving.turn.lock().unwrap_or_else(PoisonError::into_inner) = turn;
-        let upgrading = fields::websocket(request.headers())
-            && request.version() == Version::HTTP_11
-            && request.body().is_end_stream();
+        let alone = request.body().is_end_stream();
+        if !alone {
+            client.asker.small();
+        }
+        let upgrading =
+            fields::websocket(request.headers()) && request.version() == Version::HTTP_11 && alone;
         let asker = hyper::upgrade::on(&mut request);
         let (request, host) = self.passed_on(request, upgrading, client.itself)?;
         let (mut answer, socket) = self.asked(request, leaving).await?;
@@ -203,18 +206,14 @@ impl Line {
         if switching && !(upgrading && fields::websocket(answer.headers())) {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        if answer
-            .body()
-            .size_hint()
-            .exact()
-            .is_none_or(|size| size >= LONG)
-        {
-            if let Some(place) = client.places.roomy() {
-                roomy(&socket);
-                client.asker.roomy();
-                *leaving.roomy.lock().unwrap_or_else(PoisonError::into_inner) = Some(place);
-            }
+        let size = answer.body().size_hint().exact();
+        let long = alone && size.is_none_or(|size| size >= LONG);
+        let place = long.then(|| client.places.roomy()).flatten();
+        if place.is_none() {
+            small(&socket);
+            client.asker.small();
         }
+        *leaving.roomy.lock().unwrap_or_else(PoisonError::into_inner) = place;
         fields::passed_on(answer.headers_mut());
         if switching {
             fields::upgrading(answer.headers_mut());
@@ -267,6 +266,9 @@ impl Line {
         let connected = self.reaching.connected().await;
         self.tell(connected.as_ref().err());
         let Connected { stream, socket } = connected?;
+        if !request.body().is_end_stream() {
+            small(&socket);
+        }
         let stream = TokioIo::new(Taking::new(stream, self.waits.silent));
         let (mut asking, connection) = hyper::client::conn::http1::Builder::new()
             .preserve_header_case(true)
