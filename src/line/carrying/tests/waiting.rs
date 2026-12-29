@@ -6,8 +6,13 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 
-use super::{a_film, taken, until, Line, Places, ANSWER, UPGRADING};
+use super::{a_film, taken, until, Line, Places, ANSWER, PIECE, UPGRADING};
 use crate::line::fixtures::{head_of, reaching, Kept, Running, Server, Tested, SOON};
+
+/// Send on `stream` until it is closed, however long nothing of it is taken.
+async fn endless(stream: &mut (impl AsyncWriteExt + Unpin)) {
+    while stream.write_all(PIECE).await.is_ok() {}
+}
 
 /// The line in front of `server`, waiting as `waits` changes it.
 async fn waiting(
@@ -239,7 +244,7 @@ async fn a_transfer_that_stands_still_is_closed_at_both_ends_whoever_it_waits_fo
         let noting = noting.clone();
         async move {
             let _ = stream.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await;
-            let _ = taken(&mut stream).await;
+            endless(&mut stream).await;
             noting.keep("gone");
         }
     })
@@ -250,5 +255,25 @@ async fn a_transfer_that_stands_still_is_closed_at_both_ends_whoever_it_waits_fo
     until(|| gone.all() == ["gone"]).await?;
     until(|| line.places.left() == 1).await?;
     let _ = timeout(SOON, film.read_to_end(&mut Vec::new())).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn whoever_pauses_longer_than_a_server_may_be_silent_reads_on_where_they_were() -> Tested {
+    let server = Server::doing(None, |mut stream, _| async move {
+        let _ = stream.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await;
+        endless(&mut stream).await;
+    })
+    .await?;
+    let stalled = Duration::from_millis(500);
+    let line = waiting(&server, |waits| waits.stalled = stalled).await?;
+    let mut film = TcpStream::connect(line.at).await?;
+    film.write_all(b"GET / HTTP/1.1\r\nHost: media\r\n\r\n")
+        .await?;
+    timeout(SOON, head_of(&mut film)).await?;
+    tokio::time::sleep(stalled * 6).await;
+    assert_eq!(line.places.left(), 0);
+    let mut held = vec![0_u8; 64 * 1024 * 1024];
+    timeout(SOON, film.read_exact(&mut held)).await??;
     Ok(())
 }
