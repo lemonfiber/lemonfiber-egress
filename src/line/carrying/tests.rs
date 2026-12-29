@@ -838,3 +838,25 @@ async fn whoever_says_they_send_nothing_more_is_still_answered() -> Tested {
     assert!(answer.contains("hel\r\n2\r\nlo\r\n0\r\n"), "{answer}");
     Ok(())
 }
+
+#[tokio::test]
+async fn a_location_is_judged_whatever_the_status() -> Tested {
+    for (location, status) in [("http://other/x", "502"), ("/films/x", "201")] {
+        let answer =
+            format!("HTTP/1.1 201 Created\r\nLocation: {location}\r\nContent-Length: 0\r\n\r\n");
+        let server = Server::answering(&answer).await?;
+        let line = Running::to(&format!("http://{}/films", server.at)).await?;
+        let answer = line.got("/").await?;
+        assert!(
+            answer.starts_with(&format!("HTTP/1.1 {status} ")),
+            "{answer}"
+        );
+        assert_eq!(
+            answer.contains("\r\nLocation: /x\r\n"),
+            status == "201",
+            "{answer}"
+        );
+        assert!(!answer.contains("other"), "{answer}");
+    }
+    Ok(())
+}
