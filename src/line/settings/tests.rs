@@ -32,7 +32,10 @@ fn what_is_handed_over_is_read() -> Tested {
     assert!(!settings.this_machine.holds("172.17.0.2".parse()?));
     assert_eq!((settings.port, settings.tls_port), (8096, 8920));
     assert_eq!(settings.certificate, PathBuf::from("/config/internal.p12"));
-    assert_eq!(settings.pin, None);
+    assert_eq!((settings.pin, settings.guard), (None, None));
+    let guarded = read(&[("LINE_GUARD", Some("10.80.96.18"))])?;
+    assert_eq!(guarded.guard, Some("10.80.96.18".parse()?));
+    assert_eq!(read(&[("LINE_GUARD", Some(""))])?.guard, None);
     Ok(())
 }
 
@@ -76,6 +79,18 @@ fn it_refuses_to_start_naming_what_is_missing_or_does_not_read() {
         (
             vec![("LINE_PORT", Some("handed"))],
             "LINE_PORT is not a port",
+        ),
+        (
+            vec![("LINE_GUARD", Some("handed"))],
+            "LINE_GUARD is not one",
+        ),
+        (
+            vec![("LINE_GUARD", Some("10.80.96.18,10.80.96.19"))],
+            "LINE_GUARD is not one",
+        ),
+        (
+            vec![("LINE_GUARD", Some("10.80.96.0/28"))],
+            "LINE_GUARD is not one",
         ),
         (vec![("LINE_PORT", None)], "LINE_PORT is not set"),
         (vec![("LINE_PORT", Some("0"))], "LINE_PORT is not a port"),

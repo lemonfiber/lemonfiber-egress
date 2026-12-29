@@ -6,7 +6,7 @@
 
 use std::future::Future;
 use std::io;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -18,30 +18,20 @@ use hyper::service::service_fn;
 use hyper::upgrade::{OnUpgrade, Upgraded};
 use hyper::{Request, Response, StatusCode, Uri, Version};
 use hyper_util::rt::TokioIo;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 use tokio_rustls::TlsAcceptor;
 
 use crate::line::arriving::Arriving;
 use crate::line::asking::{Asker, Begun, Socket};
+use crate::line::places::{Place, Places, Share, Shares};
 use crate::line::reaching::{kept, Duplex, Reaching};
 use crate::line::silence::SILENT;
 use crate::line::taking::Taking;
 use crate::line::{fields, head, redirect, Saying};
-
-/// The most requests carried at once from both ports, each over one connection to the server.
-const AT_ONCE: usize = 256;
-
-/// The most connections past those that are told so at once; one more is closed.
-const TOLD: usize = 64;
-
-/// The places kept for the line's own health check, which asks from inside its container
-/// and has to be answered however many others are carried or told.
-const CHECKING: usize = 2;
 
 /// The most bytes held of what either end sends before it is passed on.
 const HELD: usize = head::LONGEST;
@@ -58,6 +48,16 @@ const AWAY: Duration = Duration::from_secs(1);
 
 /// The most bytes read away so.
 const MOST_AWAY: u64 = 1024 * 1024;
+
+/// How long whoever asked may read nothing of an answer that waits for them, as somebody
+/// who paused a film does.
+const UNREAD: Duration = Duration::from_hours(4);
+
+/// How long nobody may say anything on a websocket.
+const IDLE: Duration = Duration::from_mins(5);
+
+/// The most bytes read at once of what an end of a websocket says.
+const SAID: usize = 8 * 1024;
 
 /// How long the log says nothing more of the server being reached or not.
 const QUIET: Duration = Duration::from_mins(1);
@@ -81,6 +81,8 @@ struct Leaving {
     working: Mutex<JoinSet<()>>,
     /// For the websocket it opened.
     joined: UnboundedSender<Joined>,
+    /// For the place of the client it is asked for.
+    share: Mutex<Option<Share>>,
 }
 
 impl Leaving {
@@ -88,35 +90,6 @@ impl Leaving {
     fn work(&self, working: impl Future<Output = ()> + Send + 'static) {
         let mut held = self.working.lock().unwrap_or_else(PoisonError::into_inner);
         held.spawn(working);
-    }
-}
-
-/// The places both ports share.
-#[derive(Clone)]
-pub(crate) struct Places {
-    /// Those for requests that are carried.
-    carried: Arc<Semaphore>,
-    /// Those for connections told that there is no such place.
-    told: Arc<Semaphore>,
-    /// Those for the line's own health check, where there is neither of the others.
-    checking: Arc<Semaphore>,
-}
-
-impl Default for Places {
-    fn default() -> Self {
-        Self::of(AT_ONCE, TOLD, CHECKING)
-    }
-}
-
-impl Places {
-    /// Places for `carried` requests, for `told` connections told there are no more, and for
-    /// `checking` ones of the line's own health check.
-    pub(crate) fn of(carried: usize, told: usize, checking: usize) -> Self {
-        Self {
-            carried: Arc::new(Semaphore::new(carried)),
-            told: Arc::new(Semaphore::new(told)),
-            checking: Arc::new(Semaphore::new(checking)),
-        }
     }
 }
 
@@ -129,9 +102,33 @@ pub(crate) struct Line {
     /// Whether the log last said that the server cannot be reached, and when it last said
     /// that it can or cannot.
     away: Mutex<(bool, Option<Instant>)>,
-    /// How long the server may take nothing of what is sent to it, and whoever asked may be
-    /// sent nothing once they said that they send nothing more.
+    /// The address of the stack's guarded door, the one proxy believed about who asks.
+    guard: Option<IpAddr>,
+    /// How long each end is waited for.
+    waits: Waits,
+}
+
+/// How long each end is waited for.
+#[derive(Debug, Clone, Copy)]
+struct Waits {
+    /// The server, taking nothing of what is sent to it; and whoever asked, being sent
+    /// nothing once they said that they send nothing more.
     silent: Duration,
+    /// Whoever asked, reading nothing of the answer.
+    unread: Duration,
+    /// Both ends of a websocket, saying nothing.
+    idle: Duration,
+}
+
+/// Who asks for what one connection carries.
+struct Client {
+    /// The address that connected, where that is the client itself and not the stack's
+    /// guarded door.
+    itself: Option<IpAddr>,
+    /// The address that connected.
+    peer: IpAddr,
+    /// How many places each client holds.
+    shares: Arc<Shares>,
 }
 
 impl Line {
@@ -142,8 +139,20 @@ impl Line {
             reaching,
             saying,
             away: Mutex::new((false, None)),
-            silent: SILENT,
+            guard: None,
+            waits: Waits {
+                silent: SILENT,
+                unread: UNREAD,
+                idle: IDLE,
+            },
         }
+    }
+
+    /// The same, believing the stack's guarded door at `guard` about who asks.
+    #[must_use]
+    pub(crate) const fn behind(mut self, guard: Option<IpAddr>) -> Self {
+        self.guard = guard;
+        self
     }
 
     /// The server's answer to `request`, what outlasts it being left in `leaving`. Where
@@ -152,12 +161,20 @@ impl Line {
         &self,
         mut request: Request<Incoming>,
         leaving: &Leaving,
+        client: &Client,
     ) -> io::Result<Answer> {
+        if client.itself.is_none() {
+            let named = fields::asked_for(request.headers()).unwrap_or(client.peer);
+            let Some(share) = client.shares.share(named) else {
+                return Ok(refusal(StatusCode::SERVICE_UNAVAILABLE));
+            };
+            *leaving.share.lock().unwrap_or_else(PoisonError::into_inner) = Some(share);
+        }
         let upgrading = fields::websocket(request.headers())
             && request.version() == Version::HTTP_11
             && request.body().is_end_stream();
         let asker = hyper::upgrade::on(&mut request);
-        let (request, host) = self.passed_on(request, upgrading)?;
+        let (request, host) = self.passed_on(request, upgrading, client.itself)?;
         let mut answer = self.asked(request, leaving).await?;
         if !redirect::stays(answer.headers_mut(), self.reaching.address(), &host) {
             return Ok(refusal(StatusCode::BAD_GATEWAY));
@@ -185,6 +202,7 @@ impl Line {
         &self,
         mut request: Request<Incoming>,
         upgrading: bool,
+        itself: Option<IpAddr>,
     ) -> io::Result<(Request<Incoming>, String)> {
         let address = self.reaching.address();
         let target = request.uri().path_and_query().map_or("/", |it| it.as_str());
@@ -194,6 +212,7 @@ impl Line {
         *request.version_mut() = Version::HTTP_11;
         let fields = request.headers_mut();
         fields::passed_on(fields);
+        fields::naming(fields, itself);
         if upgrading {
             fields::upgrading(fields);
         }
@@ -218,7 +237,7 @@ impl Line {
     ) -> io::Result<Response<Incoming>> {
         let connected = self.reaching.connected().await;
         self.tell(connected.as_ref().err());
-        let stream = TokioIo::new(Taking::new(connected?, self.silent));
+        let stream = TokioIo::new(Taking::new(connected?, self.waits.silent));
         let (mut asking, connection) = hyper::client::conn::http1::Builder::new()
             .preserve_header_case(true)
             .max_headers(head::FIELDS)
@@ -284,33 +303,31 @@ async fn arrived(
         tokio::time::sleep(REST).await;
         return;
     };
-    let place = Arc::clone(&places.carried).try_acquire_owned();
-    let carried = place.is_ok();
-    let place = place.or_else(|_| Arc::clone(&places.told).try_acquire_owned());
-    let place = match place {
-        Err(_) if from.ip().to_canonical().is_loopback() => {
-            Arc::clone(&places.checking).try_acquire_owned()
-        }
-        place => place,
-    };
-    if let Ok(place) = place {
-        let line = carried.then(|| Arc::clone(line));
-        tokio::spawn(opened(stream, line, encrypting.cloned(), place));
+    let peer = from.ip().to_canonical();
+    let itself = line.guard != Some(peer);
+    if let Some(place) = places.taken(peer, itself) {
+        let client = Client {
+            itself: itself.then_some(peer),
+            peer,
+            shares: Arc::clone(places.shares()),
+        };
+        let line = Arc::clone(line);
+        tokio::spawn(opened(stream, line, encrypting.cloned(), (place, client)));
     }
 }
 
-/// Carry what `stream` asks over `line`, or tell it there is no place where there is none,
-/// once `encrypting` agreed its encryption where it is given. Close it where its request's
+/// Carry what `stream` asks over `line`, or tell it there is no place where it has none to
+/// be carried in, once `encrypting` agreed its encryption where it is given. Close it where its request's
 /// head is not there within [`PATIENCE`].
 async fn opened(
     stream: TcpStream,
-    line: Option<Arc<Line>>,
+    line: Arc<Line>,
     encrypting: Option<TlsAcceptor>,
-    place: OwnedSemaphorePermit,
+    (place, client): (Place, Client),
 ) {
     kept(&stream);
     let whoever = Asker::over(stream);
-    let stream = Socket(Arc::clone(&whoever));
+    let stream = Taking::new(Socket(Arc::clone(&whoever)), line.waits.unread);
     let asked = async {
         let mut stream: Box<dyn Duplex> = match encrypting {
             None => Box::new(stream),
@@ -322,28 +339,29 @@ async fn opened(
     let Ok(Ok((stream, read))) = tokio::time::timeout(PATIENCE, asked).await else {
         return;
     };
-    match (read, line) {
-        (Ok(read), Some(line)) => tokio::select! {
-            () = carried(stream, read, &line) => {}
-            () = whoever.left(line.silent) => {}
+    match (read, place.carried) {
+        (Ok(read), true) => tokio::select! {
+            () = carried(stream, read, &line, &client) => {}
+            () = whoever.left(line.waits.silent) => {}
         },
-        (Ok(_), None) => turned_away(stream, FULL).await,
+        (Ok(_), false) => turned_away(stream, FULL).await,
         (Err(refused), _) => turned_away(stream, refused.answer()).await,
     }
     drop(place);
 }
 
 /// Carry the one request `stream` makes, which begins with `read`, over `line`, and the
-/// websocket it opens. The connection to the server is let go with this one.
-async fn carried(stream: Box<dyn Duplex>, read: Vec<u8>, line: &Line) {
+/// websocket it opens, for `client`. The connection to the server is let go with this one.
+async fn carried(stream: Box<dyn Duplex>, read: Vec<u8>, line: &Line, client: &Client) {
     let (rest, back) = tokio::io::split(stream);
     let whole = tokio::io::join(Begun::new(read, rest), back);
     let (joined, mut joining) = unbounded_channel::<Joined>();
     let leaving = Leaving {
         working: Mutex::default(),
         joined,
+        share: Mutex::default(),
     };
-    let service = service_fn(|request| line.answered(request, &leaving));
+    let service = service_fn(|request| line.answered(request, &leaving, client));
     let answering = hyper::server::conn::http1::Builder::new()
         .keep_alive(false)
         .half_close(true)
@@ -355,7 +373,7 @@ async fn carried(stream: Box<dyn Duplex>, read: Vec<u8>, line: &Line) {
         .with_upgrades();
     let _ = answering.await;
     if let Ok((asker, server)) = joining.try_recv() {
-        let _ = passing(asker, server).await;
+        let _ = passing(asker, server, line.waits.idle).await;
     }
 }
 
@@ -367,17 +385,50 @@ async fn turned_away(mut stream: Box<dyn Duplex>, answer: &[u8]) {
     let _ = tokio::time::timeout(AWAY, tokio::io::copy(&mut rest, &mut tokio::io::sink())).await;
 }
 
-/// Carry what each end of a websocket sends to the other until either is done.
-async fn passing(asker: OnUpgrade, server: Upgraded) -> io::Result<()> {
+/// Carry what each end of a websocket sends to the other until either is done, or neither
+/// said anything for `idle`.
+async fn passing(asker: OnUpgrade, server: Upgraded, idle: Duration) -> io::Result<()> {
     let asker = asker.await.map_err(io::Error::other)?;
     let (mut from_asker, mut to_asker) = tokio::io::split(TokioIo::new(asker));
     let (mut from_server, mut to_server) = tokio::io::split(TokioIo::new(server));
+    let said = Mutex::new(Instant::now());
     let _ = tokio::select! {
-        ended = tokio::io::copy(&mut from_asker, &mut to_server) => ended,
-        ended = tokio::io::copy(&mut from_server, &mut to_asker) => ended,
+        ended = saying(&mut from_asker, &mut to_server, &said) => ended,
+        ended = saying(&mut from_server, &mut to_asker, &said) => ended,
+        () = silence(&said, idle) => Ok(()),
     };
     let _ = tokio::time::timeout(AWAY, to_asker.shutdown()).await;
     Ok(())
+}
+
+/// Carry what `from` says to `to` until it is done, noting in `said` when it last said
+/// something.
+async fn saying(
+    from: &mut (impl AsyncRead + Unpin),
+    to: &mut (impl AsyncWrite + Unpin),
+    said: &Mutex<Instant>,
+) -> io::Result<()> {
+    let mut held = vec![0_u8; SAID];
+    loop {
+        let count = from.read(&mut held).await?;
+        if count == 0 {
+            return Ok(());
+        }
+        *said.lock().unwrap_or_else(PoisonError::into_inner) = Instant::now();
+        to.write_all(held.get(..count).unwrap_or_default()).await?;
+        to.flush().await?;
+    }
+}
+
+/// Nothing having been said since `said` for as long as `idle`.
+async fn silence(said: &Mutex<Instant>, idle: Duration) {
+    loop {
+        let last = *said.lock().unwrap_or_else(PoisonError::into_inner);
+        if last.elapsed() >= idle {
+            return;
+        }
+        tokio::time::sleep_until(last + idle).await;
+    }
 }
 
 #[cfg(test)]

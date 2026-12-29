@@ -104,12 +104,11 @@ async fn with_a_pin_only_the_certificate_agreed_to_is_accepted_and_no_byte_sent_
         let server = Server::presenting(Some(encrypting(&made, versions)?), ANSWER).await?;
         let address = Address::read(&format!("https://{}", server.at))?;
         let nowhere = || Names::standing_for(&[]);
-        let none = || Machine::of(&[]);
-        let agreed = Reaching::to(address.clone(), none()?, Some(pin.clone()), nowhere())?;
+        let agreed = Reaching::to(address.clone(), loopback()?, Some(pin.clone()), nowhere())?;
         assert!(answered(&agreed).await?);
         assert_eq!(server.heads.all().len(), 1);
 
-        let another = Reaching::to(address, none()?, Some("0".repeat(64)), nowhere())?;
+        let another = Reaching::to(address, loopback()?, Some("0".repeat(64)), nowhere())?;
         let why = answered(&another).await.err().ok_or("it was accepted")?;
         assert!(why.to_string().contains(&pin), "{why}");
         assert_eq!(server.opened(), 2);
@@ -171,6 +170,9 @@ async fn an_encrypted_server_stands_at_home_or_out_there_and_nowhere_else() -> T
         ("::ffff:169.254.169.254", false),
         ("fe80::1", false),
         ("224.0.0.1", false),
+        ("127.0.0.1", false),
+        ("::ffff:127.0.0.1", false),
+        ("::1", false),
         ("ff02::1", false),
         ("255.255.255.255", false),
         ("0.0.0.0", false),

@@ -3,9 +3,9 @@ use std::net::SocketAddr;
 use tokio::net::TcpStream;
 
 use super::up;
-use crate::line::carrying::Places;
 use crate::line::certificate::{fingerprint, presented};
 use crate::line::fixtures::{listening, reaching, Kept, Running, Server, Tested, Written};
+use crate::line::places::Places;
 
 /// Where nothing listens.
 async fn nobody() -> std::io::Result<SocketAddr> {

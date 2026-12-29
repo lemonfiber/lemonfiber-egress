@@ -1,5 +1,6 @@
 //! What lemonfiber hands the line, read once when it starts.
 
+use std::net::IpAddr;
 use std::path::PathBuf;
 
 use crate::line::address::Address;
@@ -15,6 +16,10 @@ pub(crate) const PIN: &str = "LINE_CERTIFICATE_SHA256";
 /// The variable this machine's own addresses are handed over in, the only ones reached
 /// without encryption.
 pub(crate) const THIS_MACHINE: &str = "LINE_THIS_MACHINE";
+
+/// The variable the address of the stack's guarded door is handed over in, the one proxy
+/// that is believed about who asks.
+pub(crate) const GUARD: &str = "LINE_GUARD";
 
 /// The variable the plain port is handed over in.
 pub(crate) const PORT: &str = "LINE_PORT";
@@ -37,6 +42,8 @@ pub(crate) struct Settings {
     pub(crate) this_machine: Machine,
     /// The SHA-256 of the one certificate accepted there, where one was agreed to.
     pub(crate) pin: Option<String>,
+    /// The address of the stack's guarded door, where it has one.
+    pub(crate) guard: Option<IpAddr>,
     /// The plain port.
     pub(crate) port: u16,
     /// The internal TLS port.
@@ -70,6 +77,11 @@ impl Settings {
                 "{THIS_MACHINE} names no address, and {ADDRESS} is not https"
             ));
         }
+        let guard = handed(GUARD)
+            .filter(|guard| !guard.is_empty())
+            .map(|guard| guard.parse::<IpAddr>())
+            .transpose()
+            .map_err(|_| format!("{GUARD} is not one address"))?;
         let port = self::port(handed, PORT)?;
         let tls_port = self::port(handed, TLS_PORT)?;
         if port == tls_port {
@@ -79,6 +91,7 @@ impl Settings {
             address,
             this_machine,
             pin,
+            guard: guard.map(|guard| guard.to_canonical()),
             port,
             tls_port,
             certificate: PathBuf::from(required(handed, CERTIFICATE)?),

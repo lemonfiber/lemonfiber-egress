@@ -23,7 +23,9 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use line::{
-    carrying, certificate, reaching,
+    carrying, certificate,
+    places::Places,
+    reaching,
     settings::{Settings, ADDRESS},
     Saying,
 };
@@ -129,8 +131,9 @@ async fn line() -> Result<(), String> {
     if reaching.leads_back().await {
         return Err(format!("{ADDRESS} stands for the line itself"));
     }
-    let carried = Arc::new(carrying::Line::new(reaching, Arc::clone(&saying)));
-    let places = carrying::Places::default();
+    let carried =
+        Arc::new(carrying::Line::new(reaching, Arc::clone(&saying)).behind(settings.guard));
+    let places = Places::default();
     let plain = listening(settings.port).await?;
     let encrypted = listening(settings.tls_port).await?;
     let mut stopping =

@@ -130,7 +130,7 @@ impl Reaching {
     /// and with it wherever a server can stand.
     fn may_reach(&self, ip: IpAddr) -> bool {
         let reached = if self.address.encrypted() {
-            stands_somewhere(ip.to_canonical())
+            self.this_machine.holds(ip) || stands_somewhere(ip.to_canonical())
         } else {
             self.this_machine.holds(ip)
         };
@@ -225,14 +225,14 @@ pub(crate) fn kept(stream: &TcpStream) {
     let _ = SockRef::from(stream).set_tcp_keepalive(&asking);
 }
 
-/// Whether a server can stand at `ip`: not one of a link alone, where a cloud's metadata
-/// service stands, nor one for many, nor none.
+/// Whether a server can stand at `ip`: not one inside this container, nor one of a link
+/// alone, where a cloud's metadata service stands, nor one for many, nor none.
 const fn stands_somewhere(ip: IpAddr) -> bool {
     let alone = match ip {
         IpAddr::V4(ip) => ip.is_link_local() || ip.is_broadcast(),
         IpAddr::V6(ip) => ip.is_unicast_link_local(),
     };
-    !(alone || ip.is_multicast() || ip.is_unspecified())
+    !(alone || ip.is_loopback() || ip.is_multicast() || ip.is_unspecified())
 }
 
 /// `host` as a certificate names it.

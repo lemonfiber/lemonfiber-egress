@@ -9,6 +9,7 @@ pub(crate) mod certificate;
 mod fields;
 mod head;
 pub(crate) mod health;
+pub(crate) mod places;
 pub(crate) mod reaching;
 mod redirect;
 pub(crate) mod settings;
