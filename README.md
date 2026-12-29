@@ -71,7 +71,8 @@ handed, and to no other, whatever it is asked.
 - **Without encryption it connects only to this machine**, at an address it was handed as
   this machine's. With encryption it connects only where the certificate is the one it was
   handed the SHA-256 of, or, where it was handed none, one a public authority made out to
-  the address's name, and never at a link-local, multicast or unspecified address. A name is
+  the address's name, and never at one inside its own container, nor at a link-local, multicast or
+  unspecified address. A name is
   resolved for each connection, and connected to at the addresses that answer gave.
 - **Where it cannot connect within 5 seconds, it closes the connection unanswered.** Once a
   request is passed on, it waits for as long as whoever asked does, and ends the request

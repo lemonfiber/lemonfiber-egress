@@ -387,14 +387,7 @@ async fn a_websocket_goes_through_both_ways_and_holds_its_place_until_it_ends() 
     }
     assert!(line.got("/").await?.starts_with("HTTP/1.1 503 "));
     drop(stream);
-    timeout(SOON, async {
-        while line
-            .asked(UPGRADING)
-            .await
-            .is_ok_and(|answer| answer.contains(" 503 "))
-        {}
-    })
-    .await?;
+    until(|| line.places.left() == 1).await?;
     Ok(())
 }
 
@@ -992,44 +985,32 @@ fn roomy(line: &Running) -> usize {
 
 #[tokio::test]
 async fn a_long_answer_is_carried_in_large_buffers_while_there_is_a_place_for_it() -> Tested {
-    let more = Kept::default();
-    let film = more.clone();
-    let server = Server::doing(None, move |mut stream, _| {
-        let film = film.clone();
-        async move {
-            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\n\r\nhello").await;
-            while film.all().is_empty() {
-                tokio::time::sleep(Duration::from_millis(10)).await;
+    for (length, taken) in [
+        ("", 1),
+        ("Content-Length: 1048576\r\n", 1),
+        ("Content-Length: 1048575\r\n", 0),
+    ] {
+        let over = Kept::default();
+        let ending = over.clone();
+        let server = Server::doing(None, move |mut stream, _| {
+            let ending = ending.clone();
+            async move {
+                let head = format!("HTTP/1.1 200 OK\r\n{length}\r\n");
+                let _ = stream.write_all(head.as_bytes()).await;
+                let _ = until(|| !ending.all().is_empty()).await;
             }
-        }
-    })
-    .await?;
-    let line = Running::before(&server).await?;
-    let left = || roomy(&line);
-    let all = left();
-    let mut film = TcpStream::connect(line.at).await?;
-    film.write_all(b"GET / HTTP/1.1\r\nHost: media\r\n\r\n")
+        })
         .await?;
-    timeout(SOON, head_of(&mut film)).await?;
-    assert_eq!(left(), all - 1);
-    more.keep("more");
-    timeout(SOON, film.read_to_end(&mut Vec::new())).await??;
-    until(|| left() == all).await?;
-
-    let server = Server::doing(None, |mut stream, _| async move {
-        let _ = stream
-            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1048575\r\n\r\n")
-            .await;
-        tokio::time::sleep(SOON).await;
-    })
-    .await?;
-    let line = Running::before(&server).await?;
-    let mut poster = TcpStream::connect(line.at).await?;
-    poster
-        .write_all(b"GET / HTTP/1.1\r\nHost: media\r\n\r\n")
-        .await?;
-    timeout(SOON, head_of(&mut poster)).await?;
-    assert_eq!(roomy(&line), all);
+        let line = Running::before(&server).await?;
+        let all = roomy(&line);
+        let mut film = TcpStream::connect(line.at).await?;
+        film.write_all(b"GET / HTTP/1.1\r\nHost: media\r\n\r\n")
+            .await?;
+        timeout(SOON, head_of(&mut film)).await?;
+        assert_eq!(roomy(&line), all - taken, "{length}");
+        over.keep("over");
+        until(|| roomy(&line) == all).await?;
+    }
     Ok(())
 }
 
