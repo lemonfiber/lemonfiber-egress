@@ -248,7 +248,7 @@ pub(crate) fn small(socket: &Socket) {
 
 /// Whether a server can stand at `ip`: not one inside this container, nor one of a link
 /// alone, where a cloud's metadata service stands, nor one for many, nor none.
-const fn stands_somewhere(ip: IpAddr) -> bool {
+pub(crate) const fn stands_somewhere(ip: IpAddr) -> bool {
     let alone = match ip {
         IpAddr::V4(ip) => ip.is_link_local() || ip.is_broadcast(),
         IpAddr::V6(ip) => ip.is_unicast_link_local(),
@@ -257,7 +257,7 @@ const fn stands_somewhere(ip: IpAddr) -> bool {
 }
 
 /// `host` as a certificate names it.
-fn server_name(host: &Host) -> Option<ServerName<'static>> {
+pub(crate) fn server_name(host: &Host) -> Option<ServerName<'static>> {
     match host {
         Host::Domain(name) => ServerName::try_from(name.clone()).ok(),
         Host::Ipv4(ip) => Some(ServerName::from(IpAddr::V4(*ip))),
@@ -308,11 +308,11 @@ pub(crate) fn sha256(der: &[u8]) -> String {
 /// A verifier accepting one certificate only, and checking every signature the handshake
 /// makes with it.
 #[derive(Debug)]
-struct Pinned {
+pub(crate) struct Pinned {
     /// The certificate's SHA-256.
-    pin: String,
+    pub(crate) pin: String,
     /// Whose algorithms check the handshake's signatures.
-    provider: Arc<CryptoProvider>,
+    pub(crate) provider: Arc<CryptoProvider>,
 }
 
 impl ServerCertVerifier for Pinned {

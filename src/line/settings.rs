@@ -120,7 +120,7 @@ fn required(handed: impl Fn(&str) -> Option<String>, name: &str) -> Result<Strin
 }
 
 /// Whether `text` is written as a pin is.
-fn is_pin(text: &str) -> bool {
+pub(crate) fn is_pin(text: &str) -> bool {
     text.len() == DIGITS
         && text
             .bytes()

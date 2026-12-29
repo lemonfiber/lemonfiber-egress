@@ -96,7 +96,7 @@ handed, and to no other, whatever it is asked.
 
 | | |
 | --- | --- |
-| Command | `egress line`, and `egress line health` as its health check, which asks the line itself and never the server |
+| Command | `egress line`, and `egress line health` as its health check, which asks the line itself and never the server. `egress line ask <path>`, run once before the line stands there, asks the address for that path and writes what answered |
 | `LINE_ADDRESS` | The one address, base URL included, such as `http://192.168.1.20:8096/films` |
 | `LINE_THIS_MACHINE` | This machine's addresses, separated by commas. It may be empty where the address is `https` |
 | `LINE_CERTIFICATE_SHA256` | Optional, for an `https` address: the SHA-256 of the one certificate accepted there, in lower-case hexadecimal |
