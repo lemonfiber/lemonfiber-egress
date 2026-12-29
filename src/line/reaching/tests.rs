@@ -250,18 +250,17 @@ async fn the_kernel_holds_little_of_a_connection_once_told() -> Tested {
     let connected = plainly("127.0.0.1", &server, &["127.0.0.1"], &[])?
         .connected()
         .await?;
-    let least = 2 * super::SMALL;
-    let held = |socket: &socket2::Socket| {
-        std::io::Result::Ok((socket.recv_buffer_size()?, socket.send_buffer_size()?))
-    };
-    let (received, sent) = held(&connected.socket)?;
-    assert!(
-        received > least && sent >= super::SMALL,
-        "{received} {sent}"
-    );
+    connected
+        .socket
+        .set_recv_buffer_size(4 * super::SMALL_RECEIVED)?;
+    connected
+        .socket
+        .set_send_buffer_size(4 * super::SMALL_SENT)?;
     super::small(&connected.socket);
-    let (received, sent) = held(&connected.socket)?;
-    assert!(received <= least && sent <= least, "{received} {sent}");
+    let received = connected.socket.recv_buffer_size()?;
+    let sent = connected.socket.send_buffer_size()?;
+    assert!(received <= 2 * super::SMALL_RECEIVED, "{received}");
+    assert!(sent <= 2 * super::SMALL_SENT, "{sent}");
     drop(connected);
     Ok(())
 }

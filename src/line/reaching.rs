@@ -21,7 +21,7 @@ use url::Host;
 use lemonfiber_ports::resolve::Resolver;
 
 use crate::line::address::Address;
-use crate::line::limits::{HELD_ENCRYPTED, SMALL};
+use crate::line::limits::{HELD_ENCRYPTED, SMALL_RECEIVED, SMALL_SENT};
 use crate::machine::Machine;
 
 /// How long connecting may take, the name looked up and the encryption agreed included.
@@ -242,8 +242,8 @@ pub(crate) fn kept(stream: &TcpStream) {
 
 /// Have the kernel hold little of `socket` from now on, however much is sent on it.
 pub(crate) fn small(socket: &Socket) {
-    let _ = socket.set_recv_buffer_size(SMALL);
-    let _ = socket.set_send_buffer_size(SMALL);
+    let _ = socket.set_recv_buffer_size(SMALL_RECEIVED);
+    let _ = socket.set_send_buffer_size(SMALL_SENT);
 }
 
 /// Whether a server can stand at `ip`: not one inside this container, nor one of a link

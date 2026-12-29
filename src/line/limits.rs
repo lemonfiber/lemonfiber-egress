@@ -44,9 +44,13 @@ pub(crate) const IDLE: Duration = Duration::from_mins(5);
 /// How many bytes make an answer a long one, as is one that does not say how long it is.
 pub(crate) const LONG: u64 = 1024 * 1024;
 
-/// The bytes the kernel is asked to hold in each direction of every other connection, of
-/// which it keeps twice as many.
-pub(crate) const SMALL: usize = 16 * 1024;
+/// The bytes the kernel is asked to hold of what every other connection receives, of which it
+/// keeps twice as many: what it starts a connection with, as a connection made smaller while
+/// something is on its way stands still.
+pub(crate) const SMALL_RECEIVED: usize = 64 * 1024;
+
+/// The same of what is sent on it.
+pub(crate) const SMALL_SENT: usize = 16 * 1024;
 
 /// The most bytes the kernel grows each direction of a connection to while a long answer is
 /// carried on it, so a server at a distance is not waited for after every few bytes. The
