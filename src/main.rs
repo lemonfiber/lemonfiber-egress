@@ -119,7 +119,7 @@ fn handed(name: &str) -> Option<String> {
 /// Carry requests to the one address from both ports until told to stop.
 async fn line() -> Result<(), String> {
     let settings = Settings::read(handed)?;
-    kernel::bounded(kernel::setting)?;
+    kernel::bounded(&kernel::setting)?;
     let saying: Saying = Arc::new(|said| eprintln!("line: {said}"));
     let presented = certificate::presented(&settings.certificate, Arc::clone(&saying))?;
     let reaching = reaching::Reaching::to(

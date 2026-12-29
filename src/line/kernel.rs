@@ -21,7 +21,7 @@ pub(crate) fn setting(name: &str) -> io::Result<String> {
 /// # Errors
 ///
 /// What to set on the container, where it is set otherwise or cannot be read.
-pub(crate) fn bounded(read: impl Fn(&str) -> io::Result<String>) -> Result<(), String> {
+pub(crate) fn bounded(read: &dyn Fn(&str) -> io::Result<String>) -> Result<(), String> {
     for (name, usual) in [(RECEIVED, "4096 131072"), (SENT, "4096 16384")] {
         let set = read(name).map_err(|why| format!("{name} cannot be read: {why}"));
         let most = set.map(|set| {

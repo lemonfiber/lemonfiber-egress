@@ -228,8 +228,7 @@ async fn a_transfer_that_stands_still_is_closed_at_both_ends_whoever_it_waits_fo
         let mut stream = TcpStream::connect(line.at).await?;
         stream.write_all(request.as_bytes()).await?;
         if sending {
-            let piece = [7_u8; 64 * 1024];
-            let filling = async { while stream.write_all(&piece).await.is_ok() {} };
+            let filling = async { while stream.write_all(PIECE).await.is_ok() {} };
             timeout(SOON, filling).await?;
         }
         let _ = timeout(SOON, stream.read_to_end(&mut Vec::new())).await?;
