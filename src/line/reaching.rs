@@ -21,6 +21,7 @@ use url::Host;
 use lemonfiber_ports::resolve::Resolver;
 
 use crate::line::address::Address;
+use crate::line::limits::{HELD_ENCRYPTED, LARGE, SMALL};
 use crate::machine::Machine;
 
 /// How long connecting may take, the name looked up and the encryption agreed included.
@@ -35,17 +36,6 @@ const AGAIN: Duration = Duration::from_secs(15);
 /// The most names looked up at once: a lookup given up goes on until its name server
 /// answers or is given up in turn, each on a thread of its own.
 const LOOKUPS: usize = 4;
-
-/// The bytes the kernel is asked to hold in each direction of a connection, of which it
-/// keeps twice as many. Left to itself it holds megabytes, all of them the line's.
-const SMALL: usize = 16 * 1024;
-
-/// The same of one a long answer is carried on, so a server at a distance is not waited
-/// for after every few bytes.
-const LARGE: usize = 208 * 1024;
-
-/// The most bytes held encrypted, or not yet encrypted, of what is sent on a connection.
-pub(crate) const HELD_ENCRYPTED: usize = 16 * 1024;
 
 /// A connection both ways, encrypted or not.
 pub(crate) trait Duplex: AsyncRead + AsyncWrite + Send + Unpin {}

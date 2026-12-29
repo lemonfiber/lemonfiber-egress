@@ -335,18 +335,20 @@ jobs:
             echo "::error::after the silent connections were let go, a request was answered ${afterwards}, not 200"
             exit 1
           fi
-      - name: The line holds as many of the longest heads, and of slow readers encrypted on both sides, as it takes requests
+      - name: The line holds the longest heads and slow readers encrypted on both sides, in every place there is
         run: |
           set -euo pipefail
           pin=$(openssl x509 -in certificate.pem -outform der | sha256sum | cut -d' ' -f1)
           both=$(bash line.sh line-encrypted LINE_ADDRESS=https://172.17.0.1:9001 "LINE_CERTIFICATE_SHA256=${pin}")
           cat > many.py <<'MANY'
-          """many.py <address> <path> <bytes in a head> <seconds>: 128 encrypted requests, each read slowly."""
+          """many.py <address> <path> <bytes in a head> <seconds> <requests>: as many encrypted requests at once, each
+          read slowly; 128 are to be answered and the others told that there is no turn for them."""
           import asyncio
           import ssl
           import sys
 
-          at, path, head, lasting = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
+          at, path = sys.argv[1:3]
+          head, lasting, many = map(int, sys.argv[3:])
           trusting = ssl.create_default_context(cafile="certificate.pem")
 
 
@@ -361,21 +363,22 @@ jobs:
                   await asyncio.sleep(1)
                   await reader.read(1024)
               writer.close()
-              return answer == b"HTTP/1.1 200"
+              return answer[9:].decode()
 
 
           async def everybody():
-              answers = await asyncio.gather(*(one(place) for place in range(128)))
-              print("answered 200:", answers.count(True))
-              sys.exit(not all(answers))
+              answers = await asyncio.gather(*(one(place) for place in range(many)))
+              answered, told = answers.count("200"), answers.count("503")
+              print("answered:", answered, "told there is no turn:", told)
+              sys.exit(answered != 128 or told != many - 128)
 
 
           asyncio.run(everybody())
           MANY
           carried() {
-            bash held.sh "$1" 18 &
+            bash held.sh "$1" 25 &
             sampling="$!"
-            if ! python3 many.py "$2" "$3" "$4" "$5"; then
+            if ! python3 many.py "$2" "$3" "$4" "$5" "$6"; then
               docker inspect -f '{{json .State}}' "$1"
               docker logs "$1"
               echo "::error::not every request was answered"
@@ -383,8 +386,8 @@ jobs:
             fi
             wait "$sampling"
           }
-          carried line-check "$LINE" /late 16000 0
-          carried line-encrypted "$both" /film 200 15
+          carried line-check "$LINE" /late 16000 0 128
+          carried line-encrypted "$both" /film 16000 20 256
           docker stop --time 5 line-encrypted
           if [ "$(docker inspect -f '{{.State.OOMKilled}}' line-encrypted)" != false ]; then
             echo "::error::the line ran out of memory"

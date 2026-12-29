@@ -1,6 +1,6 @@
 use tokio::io::AsyncWriteExt;
 
-use super::{read, Refused, FIELDS, LONGEST};
+use super::{read, Refused, FIELDS, LONGEST_HEAD};
 use crate::line::fixtures::Tested;
 
 /// What becomes of `request`, arriving at once and then ending.
@@ -117,9 +117,12 @@ async fn a_head_too_long_or_of_too_many_fields_is_refused_wherever_it_ends() {
         let fill = "a".repeat(length - start.len() - 4);
         format!("{start}{fill}\r\n\r\n")
     };
-    assert!(judged(&filled(LONGEST)).await.is_ok());
-    assert_eq!(judged(&filled(LONGEST + 1)).await, Err(Refused::Long));
-    assert_eq!(judged(&"a".repeat(LONGEST * 2)).await, Err(Refused::Long));
+    assert!(judged(&filled(LONGEST_HEAD)).await.is_ok());
+    assert_eq!(judged(&filled(LONGEST_HEAD + 1)).await, Err(Refused::Long));
+    assert_eq!(
+        judged(&"a".repeat(LONGEST_HEAD * 2)).await,
+        Err(Refused::Long)
+    );
     let fields = |count: usize| {
         let fields = "X: y\r\n".repeat(count - 1);
         format!("GET / HTTP/1.1\r\nHost: media\r\n{fields}\r\n")

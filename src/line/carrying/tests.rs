@@ -385,7 +385,8 @@ async fn a_websocket_goes_through_both_ways_and_holds_its_place_until_it_ends() 
         timeout(SOON, stream.read_exact(&mut back)).await??;
         assert_eq!(&back, said);
     }
-    assert!(line.got("/").await?.starts_with("HTTP/1.1 503 "));
+    let told = line.got("/").await?;
+    assert!(told.starts_with("HTTP/1.1 503 ") && told.contains("\r\nRetry-After: 10\r\n"));
     drop(stream);
     until(|| line.places.left() == 1).await?;
     Ok(())
@@ -648,8 +649,17 @@ async fn an_answer_cut_off_never_looks_whole() -> Tested {
 async fn a_head_too_long_is_answered_so_to_whoever_is_still_sending() -> Tested {
     let server = Server::answering(ANSWER).await?;
     let line = Running::before(&server).await?;
-    let answer = line.got(&format!("/{}", "a".repeat(200_000))).await?;
-    assert!(answer.starts_with("HTTP/1.1 431 "), "{answer}");
+    let field = "a".repeat(super::LONGEST_HEAD);
+    for request in [
+        format!(
+            "GET /{} HTTP/1.1\r\nHost: media\r\n\r\n",
+            "a".repeat(200_000)
+        ),
+        format!("GET / HTTP/1.1\r\nHost: media\r\nX: {field}\r\n\r\n"),
+    ] {
+        let answer = line.asked(&request).await?;
+        assert!(answer.starts_with("HTTP/1.1 431 "), "{answer}");
+    }
     assert_eq!(server.opened(), 0);
     Ok(())
 }
@@ -906,7 +916,7 @@ async fn one_client_behind_the_door_leaves_places_for_the_others() -> Tested {
     let server = a_film(&more).await?;
     let there = reaching(&format!("http://{}", server.at), None)?;
     let line = Line::new(there, Kept::default().saying()).behind(Some("127.0.0.1".parse()?));
-    let line = Running::carrying(line, Places::sized(4, 0, 1, 1, 0)).await?;
+    let line = Running::carrying(line, Places::sized((4, 1), (0, 0), 1, 0)).await?;
     let mut films = Vec::new();
     for (client, status) in [
         ("X-Forwarded-For: 10.0.0.1", "200"),
@@ -1020,7 +1030,7 @@ async fn a_request_whose_turn_comes_is_carried_and_one_whose_turn_does_not_is_to
         let more = Kept::default();
         let server = a_film(&more).await?;
         let there = reaching(&format!("http://{}", server.at), None)?;
-        let mut places = Places::sized(1, 2, 1, 1, 0);
+        let mut places = Places::sized((1, 1), (2, 1), 1, 0);
         places.patience = patience;
         let line = Running::carrying(Line::new(there, Kept::default().saying()), places).await?;
         let mut film = TcpStream::connect(line.at).await?;
@@ -1038,6 +1048,8 @@ async fn a_request_whose_turn_comes_is_carried_and_one_whose_turn_does_not_is_to
             answer.starts_with(&format!("HTTP/1.1 {status} ")),
             "{answer}"
         );
+        let again = answer.to_lowercase().contains("\r\nretry-after: 10\r\n");
+        assert_eq!(again, status == "503", "{answer}");
     }
     Ok(())
 }

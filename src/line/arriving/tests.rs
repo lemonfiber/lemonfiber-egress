@@ -9,7 +9,7 @@ use tokio::time::Instant;
 
 use super::Arriving;
 use crate::line::fixtures::Tested;
-use crate::line::silence::SILENT;
+use crate::line::limits::SILENT;
 
 /// A body arriving as a test sends it.
 struct Sent(UnboundedReceiver<Bytes>);

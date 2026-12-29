@@ -8,10 +8,6 @@ use std::time::Duration;
 
 use tokio::time::{Instant, Sleep};
 
-/// How long whoever sends a body may send nothing of it while the server waits for more,
-/// and the server may take nothing of what is sent to it.
-pub(crate) const SILENT: Duration = Duration::from_secs(30);
-
 /// A silence, which has lasted too long once it goes on for as long as it was given.
 pub(crate) struct Silence {
     /// How long it may last.

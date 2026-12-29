@@ -8,18 +8,7 @@ use std::time::Duration;
 
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-/// The most requests carried at once from both ports, each over one connection to the server.
-const AT_ONCE: usize = 128;
-
-/// The most of them one client holds, so that no single one keeps everybody else out.
-const EACH: usize = AT_ONCE / 2;
-
-/// The most connections past those carried that wait their turn, as the posters of one page
-/// do that are asked for all at once.
-const WAITING: usize = AT_ONCE;
-
-/// How long one waits its turn before it is told that there is none.
-const TURN: Duration = Duration::from_secs(10);
+use crate::line::limits::{AT_ONCE, EACH, EACH_WAITING, ROOMY, TURN, WAITING};
 
 /// The most connections past those that are told so at once; one more is closed.
 const TOLD: usize = 64;
@@ -27,9 +16,6 @@ const TOLD: usize = 64;
 /// The places kept for the line's own health check, which asks from inside its container
 /// and has to be answered however many others are carried or told.
 const CHECKING: usize = 2;
-
-/// The most answers carried at once in the large buffers a film needs over a distance.
-const ROOMY: usize = 16;
 
 /// The places both ports share.
 #[derive(Clone)]
@@ -70,7 +56,7 @@ pub(crate) struct Turn {
 
 impl Default for Places {
     fn default() -> Self {
-        Self::sized(AT_ONCE, WAITING, EACH, TOLD, CHECKING)
+        Self::sized((AT_ONCE, EACH), (WAITING, EACH_WAITING), TOLD, CHECKING)
     }
 }
 
@@ -80,15 +66,14 @@ impl Places {
     /// it asks for.
     #[cfg(test)]
     pub(crate) fn of(carried: usize, told: usize, checking: usize) -> Self {
-        Self::sized(carried, 0, carried, told, checking)
+        Self::sized((carried, carried), (0, 0), told, checking)
     }
 
-    /// The same where `waiting` more wait their turn, and one client is carried `each` times
-    /// at once and holds half of what waits besides.
+    /// The same where `waiting` more wait their turn, one client being carried `each` times at
+    /// once and holding `each_waiting` places to wait in besides.
     pub(crate) fn sized(
-        carried: usize,
-        waiting: usize,
-        each: usize,
+        (carried, each): (usize, usize),
+        (waiting, each_waiting): (usize, usize),
         told: usize,
         checking: usize,
     ) -> Self {
@@ -97,7 +82,7 @@ impl Places {
             carried: Arc::new(Semaphore::new(carried)),
             told: Arc::new(Semaphore::new(told)),
             checking: Arc::new(Semaphore::new(checking)),
-            shares: Arc::new(Shares::of(each + waiting / 2, each)),
+            shares: Arc::new(Shares::of(each + each_waiting, each)),
             patience: TURN,
             roomy: Arc::new(Semaphore::new(ROOMY)),
         }

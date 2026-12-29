@@ -7,7 +7,8 @@ use std::task::{Context, Poll};
 
 use hyper::body::{Body, Frame, SizeHint};
 
-use crate::line::silence::{Silence, SILENT};
+use crate::line::limits::SILENT;
+use crate::line::silence::Silence;
 
 /// A body as it arrives.
 pub(crate) struct Arriving<B> {

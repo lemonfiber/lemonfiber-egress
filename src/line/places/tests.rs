@@ -3,11 +3,11 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
-use super::{Places, Share, AT_ONCE, EACH, TURN, WAITING};
+use super::{Places, Share, AT_ONCE, EACH, EACH_WAITING, TURN, WAITING};
 use crate::line::fixtures::Tested;
 
 /// The most connections one client holds.
-const MOST: usize = EACH + WAITING / 2;
+const MOST: usize = EACH + EACH_WAITING;
 
 #[test]
 fn one_client_holds_half_the_places_and_another_still_finds_one() -> Tested {
@@ -51,6 +51,32 @@ async fn one_client_waits_its_turn_past_half_and_another_does_not() -> Tested {
         held.pop();
     };
     assert!(tokio::join!(waiting, ending).0.is_some());
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn one_client_waits_in_no_more_than_half_the_waiting_places() -> Tested {
+    let places = Places::default();
+    let (one, another): (IpAddr, IpAddr) = ("10.0.0.1".parse()?, "10.0.0.2".parse()?);
+    let mut carried = Vec::new();
+    let mut waiting = Vec::new();
+    while let Some(share) = places.shares().share(one) {
+        if carried.len() < EACH {
+            carried.push((places.turn(Some(share.turns())).await, share));
+        } else {
+            waiting.push(share);
+        }
+    }
+    assert!(carried.iter().all(|(turn, _)| turn.is_some()));
+    assert_eq!(waiting.len(), EACH_WAITING);
+    assert_eq!(EACH_WAITING * 2, WAITING);
+    let turns = waiting.first().map(Share::turns);
+    assert!(places.turn(turns).await.is_none());
+    let share = places.shares().share(another);
+    assert!(places
+        .turn(share.as_ref().map(Share::turns))
+        .await
+        .is_some());
     Ok(())
 }
 

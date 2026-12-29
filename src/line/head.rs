@@ -4,11 +4,7 @@
 use percent_encoding::percent_decode;
 use tokio::io::{AsyncRead, AsyncReadExt};
 
-/// The most bytes a head may take.
-pub(crate) const LONGEST: usize = 16 * 1024;
-
-/// The most header fields a head may hold.
-pub(crate) const FIELDS: usize = 100;
+use crate::line::limits::{FIELDS, LONGEST_HEAD};
 
 /// The most digits a length may be written in.
 const LENGTH: usize = 18;
@@ -74,7 +70,7 @@ async fn whole<S: AsyncRead + Unpin>(stream: &mut S) -> Result<(Vec<u8>, usize),
         if broken(read.get(from..end).unwrap_or_default()) {
             return Err(Refused::Unclear);
         }
-        if end > LONGEST {
+        if end > LONGEST_HEAD {
             return Err(Refused::Long);
         }
         if found.is_some() {

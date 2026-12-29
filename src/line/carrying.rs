@@ -13,7 +13,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use http_body_util::{Either, Empty};
 use hyper::body::{Body as _, Incoming};
-use hyper::header::{HeaderValue, HOST};
+use hyper::header::{HeaderValue, HOST, RETRY_AFTER};
 use hyper::service::service_fn;
 use hyper::upgrade::{OnUpgrade, Upgraded};
 use hyper::{Request, Response, StatusCode, Uri, Version};
@@ -29,17 +29,16 @@ use tokio_rustls::TlsAcceptor;
 
 use crate::line::arriving::Arriving;
 use crate::line::asking::{Asker, Asking, Begun};
+use crate::line::limits::{
+    FIELDS, HELD_ENCRYPTED, IDLE, LONG, LONGEST_HEAD, PATIENCE, SILENT, TURN, UNREAD,
+};
 use crate::line::places::{Place, Places, Share, Turn};
-use crate::line::reaching::{roomy, Connected, Duplex, Reaching, HELD_ENCRYPTED};
-use crate::line::silence::SILENT;
+use crate::line::reaching::{roomy, Connected, Duplex, Reaching};
 use crate::line::taking::Taking;
 use crate::line::{fields, head, redirect, Saying};
 
 /// The most bytes held of what either end sends before it is passed on.
-const HELD: usize = head::LONGEST;
-
-/// How long whoever connects may take to agree the encryption and send a whole head.
-const PATIENCE: Duration = Duration::from_secs(10);
+const HELD: usize = LONGEST_HEAD;
 
 /// How long a port rests where a connection could not be taken.
 const REST: Duration = Duration::from_millis(100);
@@ -51,16 +50,6 @@ const AWAY: Duration = Duration::from_secs(1);
 /// The most bytes read away so.
 const MOST_AWAY: u64 = 1024 * 1024;
 
-/// How many bytes make an answer a long one, as is one that does not say how long it is.
-const LONG: u64 = 1024 * 1024;
-
-/// How long whoever asked may read nothing of an answer that waits for them, as somebody
-/// who paused a film does.
-const UNREAD: Duration = Duration::from_hours(4);
-
-/// How long nobody may say anything on a websocket.
-const IDLE: Duration = Duration::from_mins(5);
-
 /// The most bytes read at once of what an end of a websocket says.
 const SAID: usize = 8 * 1024;
 
@@ -71,8 +60,12 @@ const QUIET: Duration = Duration::from_mins(1);
 const LONGEST_SAID: usize = 300;
 
 /// What a request is answered with while as many are carried as can be.
-const FULL: &[u8] =
-    b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+fn full() -> String {
+    format!(
+        "HTTP/1.1 503 Service Unavailable\r\nRetry-After: {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        TURN.as_secs()
+    )
+}
 
 /// What an answer carries: the server's own body, or none.
 type Answer = Response<Either<Incoming, Empty<Bytes>>>;
@@ -184,14 +177,14 @@ impl Line {
         if client.itself.is_none() {
             let named = fields::asked_for(request.headers()).unwrap_or(client.peer);
             let Some(share) = client.places.shares().share(named) else {
-                return Ok(refusal(StatusCode::SERVICE_UNAVAILABLE));
+                return Ok(no_turn());
             };
             *client.share() = Some(share);
         }
         let turns = client.share().as_ref().map(Share::turns);
         let turn = client.places.turn(turns).await;
         if turn.is_none() {
-            return Ok(refusal(StatusCode::SERVICE_UNAVAILABLE));
+            return Ok(no_turn());
         }
         *leaving.turn.lock().unwrap_or_else(PoisonError::into_inner) = turn;
         let upgrading = fields::websocket(request.headers())
@@ -277,7 +270,7 @@ impl Line {
         let stream = TokioIo::new(Taking::new(stream, self.waits.silent));
         let (mut asking, connection) = hyper::client::conn::http1::Builder::new()
             .preserve_header_case(true)
-            .max_headers(head::FIELDS)
+            .max_headers(FIELDS)
             .max_buf_size(HELD)
             .handshake(stream)
             .await
@@ -305,6 +298,14 @@ impl Line {
         );
         (self.saying)(&said.chars().take(LONGEST_SAID).collect::<String>());
     }
+}
+
+/// The answer to a request whose turn did not come, naming when to ask again.
+fn no_turn() -> Answer {
+    let mut refused = refusal(StatusCode::SERVICE_UNAVAILABLE);
+    let after = HeaderValue::from(TURN.as_secs());
+    refused.headers_mut().insert(RETRY_AFTER, after);
+    refused
 }
 
 /// An answer of `status` alone, made here.
@@ -385,7 +386,7 @@ async fn opened(
             () = carried(stream, read, &line, &client) => {}
             () = client.asker.left(line.waits.silent) => {}
         },
-        (Ok(_), false) => turned_away(stream, FULL).await,
+        (Ok(_), false) => turned_away(stream, full().as_bytes()).await,
         (Err(refused), _) => turned_away(stream, refused.answer()).await,
     }
     drop(place);
@@ -409,7 +410,7 @@ async fn carried(stream: Box<dyn Duplex>, read: Vec<u8>, line: &Line, client: &C
         .half_close(true)
         .auto_date_header(false)
         .preserve_header_case(true)
-        .max_headers(head::FIELDS)
+        .max_headers(FIELDS)
         .max_buf_size(HELD)
         .serve_connection(TokioIo::new(whole), service)
         .with_upgrades();
