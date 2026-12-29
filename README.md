@@ -9,6 +9,9 @@ This repository builds the container image `ghcr.io/lemonfiber/egress`. You do n
 it yourself: lemonfiber writes an egress beside each service whose manifest declares
 `egress`, hands it the hosts that manifest names, and the bundle pins the image.
 
+The same image is also the line: the program that stands in a stack in place of the media
+server where somebody connects their own. [What the line does](#the-line) is below.
+
 ## Why it exists
 
 A service the household reaches, or one holding another service's key, is safest with
@@ -42,6 +45,48 @@ ones lemonfiber's own check on a name refuses, read from the core's
 | Networks | A network of its own that reaches off the host, and one it shares with the service it carries alone |
 | Health check | `egress health`, which asks the egress in its own container and counts its refusal as the answer |
 | Its version | `egress version` prints `egress` and its version |
+
+## The line
+
+Somebody who already has a Jellyfin can connect it instead of having lemonfiber run one.
+The line then stands in the stack under the media server's name, so every service there goes
+on asking the address it always asked. It carries each request to the one address it was
+handed, and to no other, whatever it is asked.
+
+- **It passes requests on as they came.** Method, path, query, header fields and bodies are
+  unchanged and streamed, ranges and websockets among them. It puts the server's base URL in
+  front of every path, and names the server's host where its address is a name. Header
+  fields meant for one connection alone are taken out, as RFC 9110 has it, and an upgrade to
+  anything but a websocket is not asked for.
+- **It refuses what is not a plain request for a path**, and opens no connection for it: a
+  whole address, `CONNECT`, a path with a `.` or `..` step, two hosts, or a length that can
+  be read two ways is answered `400`, and a head over 64 KiB or 100 fields `431`.
+- **It follows no redirect.** One within that server is passed on as a path, without its host
+  and its base URL. One to anywhere else is answered `502`.
+- **Without encryption it connects only to this machine**, at an address it was handed as
+  this machine's. With encryption it connects only where the certificate is the one it was
+  handed the SHA-256 of, or, where it was handed none, one a public authority made out to
+  the address's name. A name is resolved for each connection, and connected to at the
+  addresses that answer gave.
+- **Where it cannot connect within 5 seconds, it closes the connection unanswered.** Once a
+  request is passed on, it waits for as long as whoever asked does, and ends the request
+  there when they leave.
+- **It carries one request per connection**, and 512 at once from both ports together. One
+  more is answered `503`. Whoever connects has 10 seconds to send a whole head, and may fall
+  silent for no longer than 30 while sending a body.
+- **It holds no credential, and its log says nothing of a request.**
+
+| | |
+| --- | --- |
+| Command | `egress line`, and `egress line health` as its health check, which asks the line itself and never the server |
+| `LINE_ADDRESS` | The one address, base URL included, such as `http://192.168.1.20:8096/films` |
+| `LINE_THIS_MACHINE` | This machine's addresses, separated by commas. It may be empty where the address is `https` |
+| `LINE_CERTIFICATE_SHA256` | Optional, for an `https` address: the SHA-256 of the one certificate accepted there, in lower-case hexadecimal |
+| `LINE_PORT`, `LINE_TLS_PORT` | The two ports it listens on, the second encrypted |
+| `LINE_CERTIFICATE` | The path of the PKCS#12, with an empty password, holding the certificate the encrypted port presents. It is read again at each handshake |
+| Privilege | None. It runs as any user, with every capability dropped and a read-only root, and publishes no port |
+
+It refuses to start where any of these is missing or does not read, and says which.
 
 ## Building and testing
 

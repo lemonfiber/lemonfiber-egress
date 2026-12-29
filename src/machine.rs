@@ -49,15 +49,25 @@ impl Machine {
         if named.is_empty() {
             return Err(Unreadable::Empty);
         }
+        Self::of(&named).map_err(|one| Unreadable::NotAnAddress(one.to_owned()))
+    }
+
+    /// The addresses `named` writes, or the first that is not one.
+    pub(crate) fn of<'a>(named: &[&'a str]) -> Result<Self, &'a str> {
         named
-            .into_iter()
+            .iter()
             .map(|one| {
                 one.parse::<IpAddr>()
                     .map(|address| address.to_canonical())
-                    .map_err(|_| Unreadable::NotAnAddress(one.to_owned()))
+                    .map_err(|_| *one)
             })
             .collect::<Result<Vec<_>, _>>()
             .map(Self)
+    }
+
+    /// Whether it has no address.
+    pub(crate) const fn is_empty(&self) -> bool {
+        self.0.is_empty()
     }
 
     /// Whether `address` is one of the host's, an IPv6 address carrying an IPv4 one read

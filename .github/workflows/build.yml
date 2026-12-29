@@ -74,6 +74,9 @@ jobs:
   # The image builds, runs as lemonfiber runs it, confined, and answers its own health
   # check. A tunnel to a listed host's port 443 is opened and every other request is
   # refused; handed no hosts, or something that is not a host, it refuses to start.
+  # The line, from the same image, is run as lemonfiber runs it before a server on the
+  # runner, carries twenty films at once within the memory it is given, lets silent
+  # connections go, and stops when told.
   # Nothing is pushed.
   image:
     runs-on: ubuntu-latest
@@ -166,5 +169,99 @@ jobs:
           plain=$(curl -sS -o /dev/null -w '%{http_code}' --proxy "${at}:3128" example.com/ || true)
           if [ "$plain" != 403 ]; then
             echo "::error::a plain request through the egress answered ${plain}, not 403"
+            exit 1
+          fi
+      - name: The line refuses to start handed nothing
+        run: |
+          set -euo pipefail
+          code=0
+          docker run --rm --network none --read-only --cap-drop ALL egress:check line || code=$?
+          if [ "$code" -ne 1 ]; then
+            echo "::error::handed nothing, the line ended with ${code}, not 1"
+            exit 1
+          fi
+      - name: The line carries twenty films at once within 64 MiB, lets silent connections go, and stops when told
+        run: |
+          set -euo pipefail
+          mkdir -p served/films held
+          truncate -s 512M served/films/film
+          (cd served && exec python3 -m http.server 9000 --bind 0.0.0.0) >/dev/null 2>&1 &
+          openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 \
+            -subj /CN=media -addext subjectAltName=DNS:media -keyout key.pem -out certificate.pem
+          openssl pkcs12 -export -passout pass: -inkey key.pem -in certificate.pem -out held/internal.p12
+          sudo chown 4321:4321 held/internal.p12
+          sudo chmod 400 held/internal.p12
+          docker run -d --name line-check --read-only --cap-drop ALL --user 4321:4321 \
+            --security-opt no-new-privileges --memory 64m --memory-swap 64m \
+            -v "${PWD}/held:/held:ro" \
+            -e LINE_ADDRESS=http://172.17.0.1:9000/films/ -e LINE_THIS_MACHINE=172.17.0.1 \
+            -e LINE_PORT=8096 -e LINE_TLS_PORT=8920 -e LINE_CERTIFICATE=/held/internal.p12 \
+            egress:check line
+          healthy=no
+          for _ in $(seq 1 20); do
+            if docker exec line-check /egress line health; then
+              healthy=yes
+              break
+            fi
+            sleep 1
+          done
+          if [ "$healthy" != yes ]; then
+            docker logs line-check
+            echo "::error::the line did not answer its health"
+            exit 1
+          fi
+          at=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' line-check)
+          watching=()
+          for film in $(seq 1 20); do
+            if [ $((film % 2)) -eq 0 ]; then
+              asked=(--cacert certificate.pem --connect-to "media:8920:${at}:8920" https://media:8920/film)
+            else
+              asked=("http://${at}:8096/film")
+            fi
+            curl -sS --fail --limit-rate 40M -o /dev/null -w '%{size_download}\n' "${asked[@]}" > "film-${film}" &
+            watching+=("$!")
+          done
+          sleep 5
+          docker stats --no-stream --format 'the line, carrying twenty films: {{.MemUsage}}' line-check
+          for film in "${watching[@]}"; do
+            wait "$film"
+          done
+          if [ "$(cat film-* | sort -u)" != 536870912 ]; then
+            cat film-*
+            echo "::error::a film did not arrive whole"
+            exit 1
+          fi
+          ask() { curl -sS --max-time 5 -o /dev/null -w '%{http_code}' "http://${at}:8096/" || true; }
+          python3 - "$at" <<'SILENT' &
+          import socket, sys, time
+          held = [socket.create_connection((sys.argv[1], 8096)) for _ in range(512)]
+          for one in held:
+              one.sendall(b"GET / HTT")
+          open("silent", "w").close()
+          time.sleep(20)
+          SILENT
+          holding="$!"
+          for _ in $(seq 1 50); do
+            [ -e silent ] && break
+            sleep 0.1
+          done
+          meanwhile=$(ask)
+          if [ "$meanwhile" != 503 ]; then
+            echo "::error::while 512 connections sent nothing, a request was answered ${meanwhile}, not 503"
+            exit 1
+          fi
+          docker stats --no-stream --format 'the line, holding 512 silent connections: {{.MemUsage}}' line-check
+          sleep 12
+          afterwards=$(ask)
+          if [ "$afterwards" != 200 ]; then
+            echo "::error::after 512 silent connections were let go, a request was answered ${afterwards}, not 200"
+            exit 1
+          fi
+          kill "$holding" || true
+          docker stop --time 5 line-check
+          ended=$(docker inspect -f '{{.State.ExitCode}} {{.State.OOMKilled}}' line-check)
+          docker logs line-check
+          if [ "$ended" != "0 false" ]; then
+            echo "::error::told to stop, the line ended with '${ended}'"
             exit 1
           fi

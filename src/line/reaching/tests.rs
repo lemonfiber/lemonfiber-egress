@@ -1,0 +1,149 @@
+use std::sync::Arc;
+
+use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
+use rustls::{ServerConfig, SupportedProtocolVersion};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio_rustls::TlsAcceptor;
+
+use super::{sha256, Reaching};
+use crate::line::address::Address;
+use crate::line::fixtures::{loopback, made, vouching, Names, Server, Tested};
+use crate::machine::Machine;
+
+const ANSWER: &str = "HTTP/1.1 204 No Content\r\n\r\n";
+
+/// Whether a request sent over `reaching` is answered.
+async fn answered(reaching: &Reaching) -> std::io::Result<bool> {
+    let mut stream = reaching.connected().await?;
+    stream.write_all(b"GET / HTTP/1.1\r\n\r\n").await?;
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).await?;
+    Ok(answer == ANSWER)
+}
+
+/// What reaches `host` at `server`'s port without encryption, `this` being this machine
+/// and the host standing for each of `answers` in turn.
+fn plainly(
+    host: &str,
+    server: &Server,
+    this: &[&str],
+    answers: &[&[&str]],
+) -> Result<Reaching, Box<dyn std::error::Error>> {
+    let address = Address::read(&format!("http://{host}:{}", server.at.port()))?;
+    let names = Names::standing_for(answers);
+    Ok(Reaching::to(address, Machine::of(this)?, None, names)?)
+}
+
+#[tokio::test]
+async fn without_encryption_only_an_address_of_this_machine_is_connected_to() -> Tested {
+    let server = Server::answering(ANSWER).await?;
+    let here: &[&str] = &["127.0.0.1"];
+    let elsewhere: &[&str] = &["192.0.2.1"];
+    for host in ["127.0.0.1", "media", "[::ffff:127.0.0.1]"] {
+        let reaching = plainly(host, &server, elsewhere, &[here])?;
+        assert!(answered(&reaching).await.is_err(), "{host}");
+    }
+    for answers in [&[][..], &[&[][..]][..], &[elsewhere][..]] {
+        let reaching = plainly("media", &server, here, answers)?;
+        assert!(answered(&reaching).await.is_err(), "{answers:?}");
+    }
+    assert_eq!(server.opened(), 0);
+
+    assert!(answered(&plainly("127.0.0.1", &server, here, &[])?).await?);
+    assert!(
+        answered(&plainly(
+            "media",
+            &server,
+            here,
+            &[&["192.0.2.1", "127.0.0.1"]]
+        )?)
+        .await?
+    );
+    assert_eq!(server.opened(), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_name_that_changes_its_answer_is_judged_each_time_and_asked_once() -> Tested {
+    let server = Server::answering(ANSWER).await?;
+    let (here, elsewhere): (&[&str], &[&str]) = (&["127.0.0.1"], &["192.0.2.1"]);
+    let reaching = plainly("media", &server, here, &[here, elsewhere, here, elsewhere])?;
+    assert!(answered(&reaching).await?);
+    assert!(answered(&reaching).await.is_err());
+    assert!(answered(&reaching).await?);
+    assert!(answered(&reaching).await.is_err());
+    assert_eq!(server.opened(), 2);
+    Ok(())
+}
+
+/// What presents `made` over the TLS `versions`.
+fn encrypting(
+    made: &rcgen::CertifiedKey<rcgen::KeyPair>,
+    versions: &[&'static SupportedProtocolVersion],
+) -> Result<TlsAcceptor, rustls::Error> {
+    let key = PrivateKeyDer::from(PrivatePkcs8KeyDer::from(made.signing_key.serialize_der()));
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let config = ServerConfig::builder_with_provider(provider)
+        .with_protocol_versions(versions)?
+        .with_no_client_auth()
+        .with_single_cert(vec![made.cert.der().clone()], key)?;
+    Ok(TlsAcceptor::from(Arc::new(config)))
+}
+
+#[tokio::test]
+async fn with_a_pin_only_the_certificate_agreed_to_is_accepted_and_no_byte_sent_to_another(
+) -> Tested {
+    let made = made()?;
+    let pin = sha256(made.cert.der());
+    for versions in [rustls::ALL_VERSIONS, &[&rustls::version::TLS12]] {
+        let server = Server::presenting(Some(encrypting(&made, versions)?), ANSWER).await?;
+        let address = Address::read(&format!("https://{}", server.at))?;
+        let nowhere = || Names::standing_for(&[]);
+        let none = || Machine::of(&[]);
+        let agreed = Reaching::to(address.clone(), none()?, Some(pin.clone()), nowhere())?;
+        assert!(answered(&agreed).await?);
+        assert_eq!(server.heads.all().len(), 1);
+
+        let another = Reaching::to(address, none()?, Some("0".repeat(64)), nowhere())?;
+        let why = answered(&another).await.err().ok_or("it was accepted")?;
+        assert!(why.to_string().contains(&pin), "{why}");
+        assert_eq!(server.opened(), 2);
+        assert_eq!(server.heads.all().len(), 1);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn without_a_pin_only_a_certificate_vouched_for_and_made_out_to_the_name_is_accepted(
+) -> Tested {
+    let made = made()?;
+    let encrypting = encrypting(&made, rustls::ALL_VERSIONS)?;
+    let server = Server::presenting(Some(encrypting), ANSWER).await?;
+    let names = || Names::standing_for(&[&["127.0.0.1"]]);
+    let to = |host: &str| Address::read(&format!("https://{host}:{}", server.at.port()));
+    for (host, vouched) in [
+        ("media", true),
+        ("other", false),
+        ("[::ffff:127.0.0.1]", false),
+    ] {
+        let roots = vouching(made.cert.der())?;
+        let reaching = Reaching::trusting(to(host)?, loopback(), None, names(), roots)?;
+        assert_eq!(
+            answered(&reaching).await.unwrap_or_default(),
+            vouched,
+            "{host}"
+        );
+    }
+    let public = Reaching::to(to("media")?, loopback(), None, names())?;
+    assert!(answered(&public).await.is_err());
+    assert_eq!(server.heads.all().len(), 1);
+    Ok(())
+}
+
+#[test]
+fn a_host_no_certificate_can_name_is_refused() -> Tested {
+    let address = Address::read("https://a_-.example_-")?;
+    let refused = Reaching::to(address, loopback(), None, Names::standing_for(&[]));
+    assert!(refused.is_err());
+    Ok(())
+}

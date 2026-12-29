@@ -1,0 +1,94 @@
+use hyper::header::{HeaderMap, HeaderValue, LOCATION};
+
+use super::stays;
+use crate::line::address::Address;
+use crate::line::fixtures::Tested;
+
+/// Where a redirect to `location` leads whoever asked `address` as `host`, if it stays.
+fn led(address: &str, host: &str, location: &[u8]) -> Result<Option<String>, &'static str> {
+    let address = Address::read(address)?;
+    let mut fields = HeaderMap::new();
+    let location = HeaderValue::from_bytes(location).map_err(|_| "not a value")?;
+    fields.insert(LOCATION, location);
+    let stays = stays(&mut fields, &address, host);
+    let to = fields.get(LOCATION).and_then(|to| to.to_str().ok());
+    Ok(to.filter(|_| stays).map(str::to_owned))
+}
+
+#[test]
+fn a_redirect_within_the_server_becomes_a_path_without_its_host_or_base_url() -> Tested {
+    for (location, to) in [
+        ("/films/web/", "/web/"),
+        ("/films", "/"),
+        ("/films/films/a", "/films/a"),
+        ("/web/?a=http://other/", "/web/?a=http://other/"),
+        ("web/index.html", "web/index.html"),
+        ("?a=1", "?a=1"),
+        ("http://192.168.1.20:8096/films/web/#x", "/web/#x"),
+        ("http://192.168.1.20:8096/other", "/other"),
+        ("http://media:8920/films/web/", "/web/"),
+        ("//media:8920/films/web/", "/web/"),
+        ("HTTP://MEDIA:8920", "/"),
+    ] {
+        let led = led(
+            "http://192.168.1.20:8096/films",
+            "media:8920",
+            location.as_bytes(),
+        )?;
+        assert_eq!(led.as_deref(), Some(to), "{location}");
+    }
+    let own = "http://host.docker.internal:8096/films";
+    let named = b"http://host.docker.internal:8096/films/web/";
+    let web = led(own, "host.docker.internal:8096", named)?;
+    assert_eq!(web.as_deref(), Some("/web/"));
+    let led = led(
+        "https://films.example.org",
+        "films.example.org",
+        b"https://films.example.org:443/a",
+    )?;
+    assert_eq!(led.as_deref(), Some("/a"));
+    Ok(())
+}
+
+#[test]
+fn a_redirect_to_another_host_port_or_scheme_does_not_stay() -> Tested {
+    for location in [
+        "http://other/",
+        "//other/films/",
+        "/\\other/",
+        "\\\\other/",
+        "/\t/other/",
+        " //other/",
+        "http://192.168.1.20/films/",
+        "http://192.168.1.20:8097/films/",
+        "https://192.168.1.20:8096/films/",
+        "http://192.168.1.20:8096@other/",
+        "/films//other/",
+        "/films/\\other/",
+        "http://192.168.1.20:8096//other/",
+        "http://192.168.1.20:8096/films//other/",
+        "javascript:alert(1)",
+        "http://",
+        "f\u{ef}lms",
+    ] {
+        let led = led(
+            "http://192.168.1.20:8096/films",
+            "media:8096",
+            location.as_bytes(),
+        )?;
+        assert_eq!(led, None, "{location}");
+    }
+    Ok(())
+}
+
+#[test]
+fn an_answer_that_leads_nowhere_stays_and_one_leading_two_ways_does_not() -> Tested {
+    let address = Address::read("http://192.168.1.20:8096")?;
+    let mut fields = HeaderMap::new();
+    assert!(stays(&mut fields, &address, "media"));
+    assert!(fields.is_empty());
+    fields.append(LOCATION, HeaderValue::from_static("/a"));
+    fields.append(LOCATION, HeaderValue::from_static("/b"));
+    assert!(!stays(&mut fields, &address, "media"));
+    Ok(())
+}
