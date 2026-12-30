@@ -3,7 +3,7 @@
 
 use std::io;
 use std::net::{IpAddr, SocketAddr, UdpSocket};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
@@ -13,15 +13,16 @@ use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{ClientConfig, DigitallySignedStruct, RootCertStore, SignatureScheme};
 use socket2::{SockRef, Socket, TcpKeepalive};
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::net::TcpStream;
-use tokio::sync::Semaphore;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{watch, Semaphore};
+use tokio::time::Instant;
 use tokio_rustls::TlsConnector;
 use url::Host;
 
 use lemonfiber_ports::resolve::Resolver;
 
 use crate::line::address::Address;
-use crate::line::limits::{HELD_ENCRYPTED, SMALL_RECEIVED, SMALL_SENT};
+use crate::line::limits::{BESIDE_RECEIVED, HELD_ENCRYPTED, SMALL_RECEIVED, SMALL_SENT};
 use crate::machine::Machine;
 
 /// How long connecting may take, the name looked up and the encryption agreed included.
@@ -36,6 +37,17 @@ const AGAIN: Duration = Duration::from_secs(15);
 /// The most names looked up at once: a lookup given up goes on until its name server
 /// answers or is given up in turn, each on a thread of its own.
 const LOOKUPS: usize = 4;
+
+/// What a lookup answers: every address the name stands for, or why there is none.
+type Found = Result<Vec<IpAddr>, String>;
+
+/// A lookup under way.
+struct Lookup {
+    /// When it began.
+    begun: Instant,
+    /// What it answers, once it does.
+    found: watch::Receiver<Option<Found>>,
+}
 
 /// A connection both ways, encrypted or not.
 pub(crate) trait Duplex: AsyncRead + AsyncWrite + Send + Unpin {}
@@ -64,6 +76,8 @@ pub(crate) struct Reaching {
     own: Vec<u16>,
     /// The places for a lookup.
     looking: Arc<Semaphore>,
+    /// The last lookup that was begun.
+    last: Mutex<Option<Lookup>>,
 }
 
 impl Reaching {
@@ -110,6 +124,7 @@ impl Reaching {
             encrypting,
             own: Vec::new(),
             looking: Arc::new(Semaphore::new(LOOKUPS)),
+            last: Mutex::default(),
         })
     }
 
@@ -155,17 +170,41 @@ impl Reaching {
         })
     }
 
-    /// Every address `name` stands for, looked up in one of the places for that, which is
-    /// held until the lookup itself ends.
+    /// Every address `name` stands for, as the lookup under way answers, or a new one where
+    /// none is or it goes on for longer than anybody waits.
     async fn looked_up(&self, name: String) -> io::Result<Vec<IpAddr>> {
-        let place = Arc::clone(&self.looking).acquire_owned().await;
-        let (resolver, port) = (Arc::clone(&self.resolver), self.address.port());
-        let looking = tokio::spawn(async move {
-            let found = resolver.addresses(&name, port).await;
-            drop(place);
-            found
+        let mut found = self.lookup(name);
+        let answered = found.wait_for(Option::is_some).await;
+        let answer = answered.map_err(io::Error::other)?.clone();
+        answer
+            .transpose()
+            .map(Option::unwrap_or_default)
+            .map_err(io::Error::other)
+    }
+
+    /// What the lookup of `name` answers that whoever asks now waits for. A new one takes one
+    /// of the places for that, which is held until the lookup itself ends.
+    fn lookup(&self, name: String) -> watch::Receiver<Option<Found>> {
+        let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
+        let going = last
+            .as_ref()
+            .filter(|last| last.found.borrow().is_none() && last.begun.elapsed() < CONNECTING);
+        if let Some(going) = going {
+            return going.found.clone();
+        }
+        let (telling, found) = watch::channel(None);
+        *last = Some(Lookup {
+            begun: Instant::now(),
+            found: found.clone(),
         });
-        looking.await?.map_err(io::Error::other)
+        drop(last);
+        let looking = Arc::clone(&self.looking);
+        let (resolver, port) = (Arc::clone(&self.resolver), self.address.port());
+        tokio::spawn(async move {
+            let _place = looking.acquire_owned().await;
+            let _ = telling.send(Some(resolver.addresses(&name, port).await));
+        });
+        found
     }
 
     /// The address.
@@ -244,6 +283,14 @@ pub(crate) fn kept(stream: &TcpStream) {
 pub(crate) fn small(socket: &Socket) {
     let _ = socket.set_recv_buffer_size(SMALL_RECEIVED);
     let _ = socket.set_send_buffer_size(SMALL_SENT);
+}
+
+/// Have the kernel hold little of every connection `listener` takes from now on, in both
+/// directions: whoever asks stands beside the line, so more would only wait there.
+pub(crate) fn beside(listener: &TcpListener) {
+    let listener = SockRef::from(listener);
+    let _ = listener.set_recv_buffer_size(BESIDE_RECEIVED);
+    let _ = listener.set_send_buffer_size(SMALL_SENT);
 }
 
 /// Whether a server can stand at `ip`: not one inside this container, nor one of a link

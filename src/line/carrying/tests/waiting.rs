@@ -139,7 +139,14 @@ async fn a_websocket_nobody_speaks_on_is_closed_and_one_somebody_speaks_on_is_no
 
 /// How many more long answers `line` has a place for, holding each until all are counted.
 fn roomy(line: &Running) -> usize {
-    let held: Vec<_> = std::iter::from_fn(|| line.places.roomy()).collect();
+    let held: Vec<_> = (1_u32..)
+        .map_while(|client| {
+            let client = std::net::Ipv4Addr::from(client).into();
+            let share = line.places.shares().share(client)?;
+            let place = line.places.roomy(Some(&share))?;
+            Some((place, share))
+        })
+        .collect();
     held.len()
 }
 

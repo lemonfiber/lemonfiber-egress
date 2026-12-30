@@ -21,6 +21,9 @@ pub(crate) const TURN: Duration = Duration::from_secs(10);
 /// The most answers carried at once in the large buffers a film needs over a distance.
 pub(crate) const ROOMY: usize = 16;
 
+/// The most of those one client holds, so that its paused films leave some to everybody else.
+pub(crate) const EACH_ROOMY: usize = ROOMY * 3 / 4;
+
 /// The most bytes a head may take.
 pub(crate) const LONGEST_HEAD: usize = 16 * 1024;
 
@@ -33,6 +36,10 @@ pub(crate) const PATIENCE: Duration = Duration::from_secs(10);
 /// How long whoever sends a body may send nothing of it while the server waits for more,
 /// and the server may take nothing of what is sent to it.
 pub(crate) const SILENT: Duration = Duration::from_secs(30);
+
+/// How many bytes of a body buy whoever sends it one second more than [`SILENT`] of being
+/// waited for in all, so that nobody holds a place by sending next to nothing.
+pub(crate) const SLOWEST: u64 = 8 * 1024;
 
 /// How long whoever asked may read nothing of an answer that waits for them, as somebody
 /// who paused a film does.
@@ -56,8 +63,12 @@ pub(crate) const SMALL_RECEIVED: usize = 64 * 1024;
 /// The same of what is sent on it.
 pub(crate) const SMALL_SENT: usize = 16 * 1024;
 
-/// The most bytes the kernel grows each direction of a connection to while a long answer is
-/// carried on it, so a server at a distance is not waited for after every few bytes. The
+/// The bytes the kernel is asked to hold of what whoever asks sends, from before they connect.
+/// They stand in the stack beside the line, so nothing is on its way for long.
+pub(crate) const BESIDE_RECEIVED: usize = 32 * 1024;
+
+/// The most bytes the kernel grows each direction of a connection to the server to while a
+/// long answer is carried on it, so a server at a distance is not waited for after every few bytes. The
 /// container sets it, and the line does not start where it is set otherwise.
 pub(crate) const GROWN: usize = 2 * 1024 * 1024;
 

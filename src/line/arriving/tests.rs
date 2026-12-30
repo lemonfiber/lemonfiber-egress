@@ -9,7 +9,7 @@ use tokio::time::Instant;
 
 use super::Arriving;
 use crate::line::fixtures::Tested;
-use crate::line::limits::SILENT;
+use crate::line::limits::{SILENT, SLOWEST};
 
 /// A body arriving as a test sends it.
 struct Sent(UnboundedReceiver<Bytes>);
@@ -49,6 +49,51 @@ async fn a_body_that_falls_silent_is_given_up_and_a_slow_one_is_not() -> Tested 
     assert_eq!(why.kind(), std::io::ErrorKind::TimedOut);
     assert_eq!(from.elapsed().as_secs(), SILENT.as_secs());
     drop(sending);
+    Ok(())
+}
+
+/// How long a body is waited for whose sender sends `piece` every 29 seconds, and never ends.
+async fn lasting(piece: &'static [u8]) -> Result<u64, Box<dyn std::error::Error>> {
+    let (sending, sent) = unbounded_channel();
+    let mut body = Arriving::paced(Sent(sent), SILENT, SLOWEST);
+    let trickling = tokio::spawn(async move {
+        for _ in 0..100 {
+            let _ = sending.send(Bytes::from_static(piece));
+            tokio::time::sleep(SILENT * 29 / 30).await;
+        }
+    });
+    let from = Instant::now();
+    while let Some(piece) = body.frame().await {
+        if let Err(why) = piece {
+            assert_eq!(why.kind(), std::io::ErrorKind::TimedOut);
+            trickling.abort();
+            return Ok(from.elapsed().as_secs());
+        }
+    }
+    Err("it ended".into())
+}
+
+/// Sending a byte now and then holds a place no longer than sending nothing does, and
+/// whoever sends on is waited for as long as what they sent takes at the slowest.
+#[tokio::test(start_paused = true)]
+async fn a_body_that_trickles_is_given_up_and_one_that_goes_on_is_not() -> Tested {
+    const ENOUGH: &[u8] = &[7; 64 * 1024];
+    assert_eq!(lasting(b"x").await?, SILENT.as_secs());
+    assert_eq!(lasting(ENOUGH).await?, 46);
+    let (sending, sent) = unbounded_channel();
+    let mut body = Arriving::paced(Sent(sent), SILENT, 1024);
+    tokio::spawn(async move {
+        for _ in 0..20 {
+            let _ = sending.send(Bytes::from_static(ENOUGH));
+            tokio::time::sleep(SILENT * 29 / 30).await;
+        }
+    });
+    let mut pieces = 0;
+    while let Some(piece) = body.frame().await {
+        let _ = piece?;
+        pieces += 1;
+    }
+    assert_eq!(pieces, 20);
     Ok(())
 }
 
