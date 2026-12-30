@@ -259,26 +259,33 @@ jobs:
           exit 1
           LINE
           cat > held.sh <<'HELD'
-          # held.sh <name> <seconds>: the most memory the container held, by kind, until it ends.
+          # held.sh <name> <seconds>: the most memory the container ever held, as the kernel kept it, until it ends,
+          # and what the most seen at one look was made of.
           set -euo pipefail
           id=$(docker inspect -f '{{.Id}}' "$1")
           group=$(sudo find /sys/fs/cgroup -maxdepth 4 -type d -name "*${id}*" | head -1)
-          if [ ! -e "${group}/memory.current" ]; then
+          if [ ! -e "${group}/memory.peak" ]; then
             echo "::error::what $1 holds cannot be read"
             exit 1
           fi
           until="$((SECONDS + $2))"
           most=0
+          peak=0
           while [ "$SECONDS" -lt "$until" ] && [ -e "$group/memory.current" ]; do
             now=$(cat "$group/memory.current" 2>/dev/null || echo 0)
             if [ "$now" -gt "$most" ]; then
               most="$now"
               kinds=$(awk '/^(anon|sock|kernel) /{printf " %s %d KiB", $1, $2 / 1024}' "$group/memory.stat" || true)
             fi
+            peak=$(cat "$group/memory.peak" 2>/dev/null || echo "$peak")
             sleep 0.05
           done
-          echo "$1 held at most $((most / 1024)) KiB:${kinds:-}"
-          if [ "$most" -gt $((128 * 1024 * 1024)) ]; then
+          echo "$1 held at most $((peak / 1024)) KiB; of $((most / 1024)) KiB seen at one look:${kinds:-}"
+          if [ "$peak" -eq 0 ]; then
+            echo "::error::what $1 held was never read"
+            exit 1
+          fi
+          if [ "$peak" -gt $((128 * 1024 * 1024)) ]; then
             echo "::error::$1 came within a fifth of the 160 MiB it may hold"
             exit 1
           fi
