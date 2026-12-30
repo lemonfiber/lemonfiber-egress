@@ -191,8 +191,9 @@ async fn one_that_does_not_encrypt_is_a_failure_and_no_certificate() -> Tested {
         let (mut stream, _) = listener.accept().await?;
         stream.write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n").await
     });
-    let failed = found(&address, None, RootCertStore::empty()).await;
-    assert!(failed.is_err_and(|why| why != "it did not answer in time"));
+    let failed = found(&address, None, vouching(made()?.cert.der())?).await;
+    let why = failed.err().unwrap_or_default();
+    assert!(why.contains("corrupt message"), "{why}");
     Ok(())
 }
 
