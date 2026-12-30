@@ -2,6 +2,7 @@ use std::net::IpAddr;
 use std::time::Duration;
 
 use rustls::RootCertStore;
+use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
 
 use super::{Answered, Asking, Found, MOST};
@@ -175,17 +176,23 @@ async fn what_does_not_answer_or_answers_too_much_is_a_failure() -> Tested {
         assert!(found.is_err(), "{found:?}");
     }
 
-    let plain = Server::answering(&answer()).await?;
-    let made = made()?;
-    let address = format!("https://media:{}", plain.at.port());
-    assert!(found(&address, None, vouching(made.cert.der())?)
-        .await
-        .is_err());
-
     let unknown = asking("http://media:8096", None)?
         .found(Names::standing_for(&[]))
         .await;
     assert!(unknown.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn one_that_does_not_encrypt_is_a_failure_and_no_certificate() -> Tested {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let address = format!("https://media:{}", listener.local_addr()?.port());
+    tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await?;
+        stream.write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n").await
+    });
+    let failed = found(&address, None, RootCertStore::empty()).await;
+    assert!(failed.is_err_and(|why| why != "it did not answer in time"));
     Ok(())
 }
 
