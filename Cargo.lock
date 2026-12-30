@@ -732,6 +732,7 @@ dependencies = [
  "rcgen",
  "ring",
  "rustls",
+ "serde_json",
  "socket2",
  "tokio",
  "tokio-rustls",

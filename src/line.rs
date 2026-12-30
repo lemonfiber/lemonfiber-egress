@@ -3,6 +3,7 @@
 
 pub(crate) mod address;
 mod arriving;
+pub(crate) mod ask;
 mod asking;
 pub(crate) mod carrying;
 pub(crate) mod certificate;

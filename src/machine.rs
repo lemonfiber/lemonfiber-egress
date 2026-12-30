@@ -9,7 +9,7 @@ use std::net::IpAddr;
 pub(crate) const VARIABLE: &str = "EGRESS_HOST_ADDRESSES";
 
 /// The addresses of the engine's host.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Machine(Vec<IpAddr>);
 
 /// Why the addresses handed over cannot be read.

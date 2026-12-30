@@ -82,7 +82,7 @@ async fn a_name_that_changes_its_answer_is_judged_each_time_and_asked_once() -> 
 }
 
 /// What presents `made` over the TLS `versions`.
-fn encrypting(
+pub(crate) fn encrypting(
     made: &rcgen::CertifiedKey<rcgen::KeyPair>,
     versions: &[&'static SupportedProtocolVersion],
 ) -> Result<TlsAcceptor, rustls::Error> {

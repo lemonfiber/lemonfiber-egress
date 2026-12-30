@@ -10,7 +10,8 @@
 //! Run as `egress line`, it is the line instead: it stands in the stack in place of a
 //! media server lemonfiber does not run, and carries requests to that server's one address
 //! and nowhere else until it is told to stop. `egress line health` asks the line in its own
-//! container whether it answers.
+//! container whether it answers. `egress line ask <path>` asks that one address for one path
+//! once, before the line is put there, and writes what answered.
 
 mod health;
 mod hosts;
@@ -57,6 +58,7 @@ async fn main() -> ExitCode {
         Some("line") => match std::env::args().nth(2).as_deref() {
             None => said(line().await),
             Some("health") => said(line_health().await),
+            Some("ask") => line_ask(std::env::args().nth(3).as_deref()).await,
             Some(other) => said(Err(format!("{other:?} is not something it does"))),
         },
         Some(other) => {
@@ -149,6 +151,28 @@ async fn line() -> Result<(), String> {
         _ = stopping.recv() => {}
     }
     Ok(())
+}
+
+/// Write what answers `path` at the one address, or why nothing does.
+async fn line_ask(path: Option<&str>) -> ExitCode {
+    let found = match line::ask::Asking::read(handed, path) {
+        Ok(asking) => {
+            asking
+                .found(Arc::new(lemonfiber_outward::resolve::Lookup))
+                .await
+        }
+        Err(why) => Err(why),
+    };
+    match found {
+        Ok(found) => {
+            println!("{}", found.written());
+            ExitCode::SUCCESS
+        }
+        Err(why) => {
+            println!("{why}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 /// Whether the line in this container answers on both its ports.
