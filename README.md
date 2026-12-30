@@ -63,7 +63,8 @@ handed, and to no other, whatever it is asked.
   be read two ways is answered `400`, and a head over 16 KiB or 100 fields `431`.
 - **It follows no redirect.** One within that server is passed on as a path, without its host
   and its base URL. One to anywhere else is answered `502`. An answer that is no redirect
-  loses a `Location` or a `Refresh` that leads elsewhere, and is passed on without it.
+  loses a `Location` that leads elsewhere and a `Refresh` that names any address, and is
+  passed on without them.
 - **Only the stack's own door is believed about who asks.** From `LINE_GUARD` the fields
   `X-Forwarded-For`, `X-Forwarded-Proto` and `X-Forwarded-Host` pass as they came. From
   anybody else they are taken off, and the address that connected is named in
@@ -92,13 +93,13 @@ handed, and to no other, whatever it is asked.
   them slowly, which looks the same as pausing films. Everybody else is answered `503`
   meanwhile.
 - **It runs in 160 MiB.** The kernel holds little of each connection. For up to sixteen answers
-  of 1 MiB or more at once it grows each direction to at most 2 MiB, so a film from a server at
-  a distance keeps up. The two kernel settings below say so, and the line does not start where
-  they say otherwise.
+  of 1 MiB or more at once it grows the connection to the server to at most 2 MiB in each
+  direction, so a film from a server at a distance keeps up. The two kernel settings below say
+  so, and the line does not start where they say otherwise.
 - **A paused film keeps one of those sixteen places**, as does every other long answer until it
-  ends. One client holds at most twelve of them. Films beside it play as fast as before. While all sixteen are taken, one more film from a
-  server 20 ms away gets about 3 MB/s (24 Mbit/s). That lasts until one of the sixteen
-  ends, such as a paused film that is closed.
+  ends. One client holds at most twelve of them. Films beside it play as fast as before. While
+  all sixteen are taken, one more film from a server 20 ms away gets about 3 MB/s (24 Mbit/s).
+  That lasts until one of the sixteen ends, such as a paused film that is closed.
 - **It holds no credential, and its log says nothing of a request.**
 
 | | |

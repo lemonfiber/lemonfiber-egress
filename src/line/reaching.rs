@@ -13,7 +13,7 @@ use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{ClientConfig, DigitallySignedStruct, RootCertStore, SignatureScheme};
 use socket2::{SockRef, Socket, TcpKeepalive};
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::net::TcpStream;
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{watch, Semaphore};
 use tokio::time::Instant;
 use tokio_rustls::TlsConnector;
@@ -22,7 +22,7 @@ use url::Host;
 use lemonfiber_ports::resolve::Resolver;
 
 use crate::line::address::Address;
-use crate::line::limits::{HELD_ENCRYPTED, SMALL_RECEIVED, SMALL_SENT};
+use crate::line::limits::{BESIDE_RECEIVED, HELD_ENCRYPTED, SMALL_RECEIVED, SMALL_SENT};
 use crate::machine::Machine;
 
 /// How long connecting may take, the name looked up and the encryption agreed included.
@@ -283,6 +283,14 @@ pub(crate) fn kept(stream: &TcpStream) {
 pub(crate) fn small(socket: &Socket) {
     let _ = socket.set_recv_buffer_size(SMALL_RECEIVED);
     let _ = socket.set_send_buffer_size(SMALL_SENT);
+}
+
+/// Have the kernel hold little of every connection `listener` takes from now on, in both
+/// directions: whoever asks stands beside the line, so more would only wait there.
+pub(crate) fn beside(listener: &TcpListener) {
+    let listener = SockRef::from(listener);
+    let _ = listener.set_recv_buffer_size(BESIDE_RECEIVED);
+    let _ = listener.set_send_buffer_size(SMALL_SENT);
 }
 
 /// Whether a server can stand at `ip`: not one inside this container, nor one of a link

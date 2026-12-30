@@ -35,7 +35,7 @@ use crate::line::limits::{
     UNREAD,
 };
 use crate::line::places::{Place, Places, Roomy, Share, Turn};
-use crate::line::reaching::{small, Connected, Duplex, Reaching};
+use crate::line::reaching::{beside, small, Connected, Duplex, Reaching};
 use crate::line::taking::Taking;
 use crate::line::{fields, head, redirect, Saying};
 
@@ -186,9 +186,6 @@ impl Line {
         }
         *leaving.turn.lock().unwrap_or_else(PoisonError::into_inner) = turn;
         let alone = request.body().is_end_stream();
-        if !alone {
-            client.asker.small();
-        }
         let upgrading =
             fields::websocket(request.headers()) && request.version() == Version::HTTP_11 && alone;
         let asker = hyper::upgrade::on(&mut request);
@@ -217,7 +214,6 @@ impl Line {
             .flatten();
         if place.is_none() {
             small(&socket);
-            client.asker.small();
         }
         *leaving.roomy.lock().unwrap_or_else(PoisonError::into_inner) = place;
         fields::passed_on(answer.headers_mut());
@@ -331,6 +327,7 @@ pub(crate) async fn serve(
     encrypting: Option<TlsAcceptor>,
     places: Places,
 ) {
+    beside(&listener);
     loop {
         let taken = listener.accept().await;
         arrived(taken, &line, encrypting.as_ref(), &places).await;

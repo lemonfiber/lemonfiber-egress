@@ -18,7 +18,9 @@ pub(crate) fn led(fields: &mut HeaderMap, address: &Address, host: &str, followe
     if within || followed {
         return within;
     }
-    fields.remove(REFRESH);
+    if fields.get_all(REFRESH).iter().any(names_an_address) {
+        fields.remove(REFRESH);
+    }
     if !stays(fields, address, host) {
         fields.remove(LOCATION);
     }

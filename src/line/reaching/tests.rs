@@ -319,3 +319,17 @@ async fn a_connection_made_small_receives_as_much_at_once_as_the_kernel_started_
     assert!(connected.socket.recv_buffer_size()? >= started);
     Ok(())
 }
+
+/// Whoever asks is held to little from the first byte, though the kernel would let them grow.
+#[tokio::test]
+async fn the_kernel_holds_little_of_whoever_asks_from_the_start() -> Tested {
+    let listener = crate::line::fixtures::listening().await?;
+    super::beside(&listener);
+    let _asking = tokio::net::TcpStream::connect(listener.local_addr()?).await?;
+    let (taken, _) = listener.accept().await?;
+    let taken = socket2::SockRef::from(&taken);
+    let (received, sent) = (taken.recv_buffer_size()?, taken.send_buffer_size()?);
+    assert!(received <= 2 * super::BESIDE_RECEIVED, "{received}");
+    assert!(sent <= 2 * super::SMALL_SENT, "{sent}");
+    Ok(())
+}

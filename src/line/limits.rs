@@ -63,8 +63,12 @@ pub(crate) const SMALL_RECEIVED: usize = 64 * 1024;
 /// The same of what is sent on it.
 pub(crate) const SMALL_SENT: usize = 16 * 1024;
 
-/// The most bytes the kernel grows each direction of a connection to while a long answer is
-/// carried on it, so a server at a distance is not waited for after every few bytes. The
+/// The bytes the kernel is asked to hold of what whoever asks sends, from before they connect.
+/// They stand in the stack beside the line, so nothing is on its way for long.
+pub(crate) const BESIDE_RECEIVED: usize = 32 * 1024;
+
+/// The most bytes the kernel grows each direction of a connection to the server to while a
+/// long answer is carried on it, so a server at a distance is not waited for after every few bytes. The
 /// container sets it, and the line does not start where it is set otherwise.
 pub(crate) const GROWN: usize = 2 * 1024 * 1024;
 
