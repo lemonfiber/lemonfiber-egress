@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
-use super::{Places, Share, AT_ONCE, EACH, EACH_WAITING, TURN, WAITING};
+use super::{Places, Share, AT_ONCE, EACH, EACH_ROOMY, EACH_WAITING, ROOMY, TURN, WAITING};
 use crate::line::fixtures::Tested;
 
 /// The most connections one client holds.
@@ -90,5 +90,44 @@ fn the_places_kept_for_checking_are_for_nobody_else() -> Tested {
     assert!(places.taken(other, true).is_none());
     assert!(places.taken(own, true).is_some_and(|place| !place.carried));
     drop(held);
+    Ok(())
+}
+
+/// One machine has every address of its IPv6 network to itself, so all of them are one client.
+#[test]
+fn the_addresses_of_one_ipv6_network_are_one_client() -> Tested {
+    let places = Places::sized((4, 1), (0, 0), 1, 0);
+    let from = |ip: &str| -> Result<_, std::net::AddrParseError> {
+        Ok(places.shares().share(ip.parse()?))
+    };
+    let one = from("2001:db8:0:1::1")?;
+    assert!(one.is_some());
+    assert!(from("2001:db8:0:1:ffff:ffff:ffff:ffff")?.is_none());
+    assert!(from("2001:db8:0:2::1")?.is_some());
+    assert!(from("10.0.0.1")?.is_some());
+    drop(one);
+    assert!(from("2001:db8:0:1::2")?.is_some());
+    Ok(())
+}
+
+/// The paused films of one client leave places for a film of another.
+#[test]
+fn one_client_holds_no_more_than_its_part_of_the_large_places() -> Tested {
+    let places = Places::default();
+    let part = |ip: &str| -> Result<_, Box<dyn std::error::Error>> {
+        let share = places.shares().share(ip.parse()?).ok_or("no share")?;
+        let held: Vec<_> = std::iter::from_fn(|| places.roomy(Some(&share))).collect();
+        Ok((held, share))
+    };
+    let (one, other) = (part("10.0.0.1")?, part("10.0.0.2")?);
+    assert_eq!(
+        (one.0.len(), other.0.len()),
+        (EACH_ROOMY, ROOMY - EACH_ROOMY)
+    );
+    assert!(EACH_ROOMY < ROOMY && places.roomy(None).is_none());
+    drop(other);
+    assert_eq!(part("10.0.0.3")?.0.len(), ROOMY - EACH_ROOMY);
+    drop(one);
+    assert_eq!(part("10.0.0.1")?.0.len(), EACH_ROOMY);
     Ok(())
 }

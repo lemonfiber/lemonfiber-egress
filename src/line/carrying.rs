@@ -7,6 +7,7 @@
 use std::future::Future;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -22,17 +23,18 @@ use socket2::Socket;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
-use tokio::sync::OwnedSemaphorePermit;
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 use tokio_rustls::TlsAcceptor;
 
 use crate::line::arriving::Arriving;
 use crate::line::asking::{Asker, Asking, Begun};
+use crate::line::ending::{Ending, AWAY, MOST_AWAY};
 use crate::line::limits::{
-    FIELDS, HELD_ENCRYPTED, IDLE, LONG, LONGEST_HEAD, PATIENCE, SILENT, STALLED, TURN, UNREAD,
+    FIELDS, HELD_ENCRYPTED, IDLE, LONG, LONGEST_HEAD, PATIENCE, SILENT, SLOWEST, STALLED, TURN,
+    UNREAD,
 };
-use crate::line::places::{Place, Places, Share, Turn};
+use crate::line::places::{Place, Places, Roomy, Share, Turn};
 use crate::line::reaching::{small, Connected, Duplex, Reaching};
 use crate::line::taking::Taking;
 use crate::line::{fields, head, redirect, Saying};
@@ -42,13 +44,6 @@ const HELD: usize = LONGEST_HEAD;
 
 /// How long a port rests where a connection could not be taken.
 const REST: Duration = Duration::from_millis(100);
-
-/// How long a connection that is done with may take to end: what a refused request still
-/// sends is read away meanwhile, so its answer is not lost to whoever is still sending.
-const AWAY: Duration = Duration::from_secs(1);
-
-/// The most bytes read away so.
-const MOST_AWAY: u64 = 1024 * 1024;
 
 /// The most bytes read at once of what an end of a websocket says.
 const SAID: usize = 8 * 1024;
@@ -82,7 +77,7 @@ struct Leaving {
     /// For its turn to be carried.
     turn: Mutex<Option<Turn>>,
     /// For the place its long answer is carried in.
-    roomy: Mutex<Option<OwnedSemaphorePermit>>,
+    roomy: Mutex<Option<Roomy>>,
 }
 
 impl Leaving {
@@ -199,7 +194,13 @@ impl Line {
         let asker = hyper::upgrade::on(&mut request);
         let (request, host) = self.passed_on(request, upgrading, client.itself)?;
         let (mut answer, socket) = self.asked(request, leaving).await?;
-        if !redirect::stays(answer.headers_mut(), self.reaching.address(), &host) {
+        let followed = answer.status().is_redirection();
+        if !redirect::led(
+            answer.headers_mut(),
+            self.reaching.address(),
+            &host,
+            followed,
+        ) {
             return Ok(refusal(StatusCode::BAD_GATEWAY));
         }
         if fields::encoded(answer.headers()) {
@@ -211,7 +212,9 @@ impl Line {
         }
         let size = answer.body().size_hint().exact();
         let long = alone && size.is_none_or(|size| size >= LONG);
-        let place = long.then(|| client.places.roomy()).flatten();
+        let place = long
+            .then(|| client.places.roomy(client.share().as_ref()))
+            .flatten();
         if place.is_none() {
             small(&socket);
             client.asker.small();
@@ -283,7 +286,7 @@ impl Line {
         leaving.work(async {
             let _ = connection.with_upgrades().await;
         });
-        let request = request.map(|body| Arriving::new(body, SILENT));
+        let request = request.map(|body| Arriving::paced(body, SILENT, SLOWEST));
         let answer = asking.send_request(request).await;
         Ok((answer.map_err(io::Error::other)?, socket))
     }
@@ -401,7 +404,9 @@ async fn opened(
 /// websocket it opens, for `client`. The connection to the server is let go with this one.
 async fn carried(stream: Box<dyn Duplex>, read: Vec<u8>, line: &Line, client: &Client) {
     let (rest, back) = tokio::io::split(stream);
+    let refused = Arc::new(AtomicBool::new(false));
     let whole = tokio::io::join(Begun::new(read, rest), back);
+    let whole = Ending::new(whole, Arc::clone(&refused));
     let (joined, mut joining) = unbounded_channel::<Joined>();
     let leaving = Leaving {
         working: Mutex::default(),
@@ -409,7 +414,13 @@ async fn carried(stream: Box<dyn Duplex>, read: Vec<u8>, line: &Line, client: &C
         turn: Mutex::default(),
         roomy: Mutex::default(),
     };
-    let service = service_fn(|request| line.answered(request, &leaving, client));
+    let (leaving, refused) = (&leaving, &refused);
+    let service = service_fn(move |request| async move {
+        let answer = line.answered(request, leaving, client).await;
+        let made_here = |answer: &Answer| matches!(answer.body(), Either::Right(_));
+        refused.store(answer.as_ref().is_ok_and(made_here), Ordering::SeqCst);
+        answer
+    });
     let answering = hyper::server::conn::http1::Builder::new()
         .keep_alive(false)
         .half_close(true)

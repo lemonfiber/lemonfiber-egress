@@ -9,10 +9,26 @@ use crate::line::address::Address;
 /// A host no redirect can name, telling one that names a host from one that does not.
 const NOWHERE: &str = "nowhere.invalid";
 
+/// Have an answer's `fields` lead nowhere but to a path on the server at `address`, which
+/// whoever asked calls `host`; whether they do. In one that is a redirect, being `followed`,
+/// what leads elsewhere stays and is told so. In any other, such as one saying where something
+/// was made, it is taken out, as what was asked for has been done.
+pub(crate) fn led(fields: &mut HeaderMap, address: &Address, host: &str, followed: bool) -> bool {
+    let within = stays(fields, address, host);
+    if within || followed {
+        return within;
+    }
+    fields.remove(REFRESH);
+    if !stays(fields, address, host) {
+        fields.remove(LOCATION);
+    }
+    true
+}
+
 /// Have the redirect in `fields` name a path on the server at `address`, which whoever
 /// asked calls `host`; whether it stays there. Fields holding no redirect stay as they are,
 /// and one written in `Refresh` never stays.
-pub(crate) fn stays(fields: &mut HeaderMap, address: &Address, host: &str) -> bool {
+fn stays(fields: &mut HeaderMap, address: &Address, host: &str) -> bool {
     if fields.get_all(REFRESH).iter().any(names_an_address) {
         return false;
     }

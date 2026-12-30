@@ -234,13 +234,53 @@ async fn a_name_server_that_never_answers_is_asked_by_no_more_than_a_few() -> Te
     let address = Address::read("http://media")?;
     let names: Arc<dyn Resolver> = Arc::clone(&mute) as Arc<dyn Resolver>;
     let reaching = Arc::new(Reaching::to(address, loopback()?, None, names)?);
-    let mut asking = tokio::task::JoinSet::new();
-    for _ in 0..50 {
-        let reaching = Arc::clone(&reaching);
-        asking.spawn(async move { reaching.connected().await.is_err() });
+    for asked in 1..=super::LOOKUPS + 2 {
+        let mut asking = tokio::task::JoinSet::new();
+        for _ in 0..50 {
+            let reaching = Arc::clone(&reaching);
+            asking.spawn(async move { reaching.connected().await.is_err() });
+        }
+        assert!(asking.join_all().await.into_iter().all(|failed| failed));
+        assert_eq!(mute.0.load(Ordering::SeqCst), asked.min(super::LOOKUPS));
     }
-    assert!(asking.join_all().await.into_iter().all(|failed| failed));
-    assert_eq!(mute.0.load(Ordering::SeqCst), super::LOOKUPS);
+    Ok(())
+}
+
+/// A resolver that takes a while to answer each time it is asked.
+struct Slow(std::time::Duration, AtomicUsize);
+
+#[async_trait]
+impl Resolver for Slow {
+    async fn addresses(&self, _host: &str, _port: u16) -> Result<Vec<IpAddr>, String> {
+        self.1.fetch_add(1, Ordering::SeqCst);
+        tokio::time::sleep(self.0).await;
+        Err("nobody knows it".to_owned())
+    }
+}
+
+/// Everybody who asks while a name is looked up waits for that lookup, and whoever asks once
+/// it ended for a new one.
+#[tokio::test(start_paused = true)]
+async fn a_slow_name_server_answers_a_whole_page_of_requests_in_time() -> Tested {
+    let slow = Arc::new(Slow(
+        std::time::Duration::from_millis(250),
+        AtomicUsize::new(0),
+    ));
+    let names: Arc<dyn Resolver> = Arc::clone(&slow) as Arc<dyn Resolver>;
+    let reaching = Reaching::to(Address::read("http://media")?, loopback()?, None, names)?;
+    let reaching = Arc::new(reaching);
+    for asked in 1..=2 {
+        let mut asking = tokio::task::JoinSet::new();
+        for _ in 0..128 {
+            let reaching = Arc::clone(&reaching);
+            asking.spawn(async move { reaching.connected().await.err().map(|why| why.kind()) });
+        }
+        let answers = asking.join_all().await;
+        assert!(answers
+            .iter()
+            .all(|why| *why == Some(std::io::ErrorKind::Other)));
+        assert_eq!(slow.1.load(Ordering::SeqCst), asked);
+    }
     Ok(())
 }
 

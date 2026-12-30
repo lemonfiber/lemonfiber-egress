@@ -844,24 +844,36 @@ async fn whoever_says_they_send_nothing_more_is_still_answered() -> Tested {
     Ok(())
 }
 
+/// What was made at the server is not reported as failed for where it says that it is.
 #[tokio::test]
-async fn a_location_is_judged_whatever_the_status() -> Tested {
-    for (location, status) in [("http://other/x", "502"), ("/films/x", "201")] {
+async fn what_was_made_elsewhere_is_answered_as_made_without_saying_where() -> Tested {
+    for (location, passed) in [("http://other/x", false), ("/films/x", true)] {
         let answer =
             format!("HTTP/1.1 201 Created\r\nLocation: {location}\r\nContent-Length: 0\r\n\r\n");
         let server = Server::answering(&answer).await?;
         let line = Running::to(&format!("http://{}/films", server.at)).await?;
         let answer = line.got("/").await?;
-        assert!(
-            answer.starts_with(&format!("HTTP/1.1 {status} ")),
-            "{answer}"
-        );
-        assert_eq!(
-            answer.contains("\r\nLocation: /x\r\n"),
-            status == "201",
-            "{answer}"
-        );
+        assert!(answer.starts_with("HTTP/1.1 201 "), "{answer}");
+        assert_eq!(answer.contains("\r\nLocation: /x\r\n"), passed, "{answer}");
         assert!(!answer.contains("other"), "{answer}");
     }
+    Ok(())
+}
+
+/// A refusal is there to read for whoever sends a large body all the same.
+#[tokio::test]
+async fn whoever_is_still_sending_a_large_body_reads_why_it_is_refused() -> Tested {
+    let elsewhere = "HTTP/1.1 302 Found\r\nLocation: http://other/\r\nContent-Length: 0\r\n\r\n";
+    let server = Server::holding(elsewhere).await?;
+    let line = Running::before(&server).await?;
+    let mut stream = TcpStream::connect(line.at).await?;
+    let head = format!("POST / HTTP/1.1\r\nHost: media\r\nContent-Length: {BUFFERED}\r\n\r\n");
+    stream.write_all(head.as_bytes()).await?;
+    for _ in 0..BUFFERED / PIECE.len() {
+        stream.write_all(PIECE).await?;
+    }
+    let mut answer = String::new();
+    timeout(SOON, stream.read_to_string(&mut answer)).await??;
+    assert!(answer.starts_with("HTTP/1.1 502 "), "{answer}");
     Ok(())
 }

@@ -2,13 +2,13 @@
 //! them, and how many of them one client may hold.
 
 use std::collections::HashMap;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv6Addr};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-use crate::line::limits::{AT_ONCE, EACH, EACH_WAITING, ROOMY, TURN, WAITING};
+use crate::line::limits::{AT_ONCE, EACH, EACH_ROOMY, EACH_WAITING, ROOMY, TURN, WAITING};
 
 /// The most connections past those that are told so at once; one more is closed.
 const TOLD: usize = 64;
@@ -44,6 +44,14 @@ pub(crate) struct Place {
     pub(crate) share: Option<Share>,
     /// The place, given back with this.
     _held: OwnedSemaphorePermit,
+}
+
+/// The place of one answer carried in large buffers, given back with this.
+pub(crate) struct Roomy {
+    /// The one among those of its client.
+    _own: OwnedSemaphorePermit,
+    /// The one among those of everybody.
+    _all: OwnedSemaphorePermit,
 }
 
 /// The turn of one request to be carried, over with this.
@@ -103,9 +111,13 @@ impl Places {
             .flatten()
     }
 
-    /// A place for an answer carried in large buffers, where there is one.
-    pub(crate) fn roomy(&self) -> Option<OwnedSemaphorePermit> {
-        Arc::clone(&self.roomy).try_acquire_owned().ok()
+    /// A place for an answer carried in large buffers to the client that holds `share`, where
+    /// there is one and it may hold one more.
+    pub(crate) fn roomy(&self, share: Option<&Share>) -> Option<Roomy> {
+        Some(Roomy {
+            _own: Arc::clone(&share?.roomy).try_acquire_owned().ok()?,
+            _all: Arc::clone(&self.roomy).try_acquire_owned().ok()?,
+        })
     }
 
     /// What each client holds.
@@ -155,6 +167,18 @@ struct Held {
     count: usize,
     /// Its turns to be carried.
     turns: Arc<Semaphore>,
+    /// Its places for an answer carried in large buffers.
+    roomy: Arc<Semaphore>,
+}
+
+/// `client` as its places are counted: an IPv6 address by its first 64 bits, all of which one
+/// machine has the rest of to itself.
+fn counted(client: IpAddr) -> IpAddr {
+    const NETWORK: u128 = u128::MAX << 64;
+    match client {
+        IpAddr::V4(_) => client,
+        IpAddr::V6(ip) => IpAddr::V6(Ipv6Addr::from(u128::from(ip) & NETWORK)),
+    }
 }
 
 /// How many places each client holds.
@@ -179,10 +203,12 @@ impl Shares {
 
     /// One more place for `client`, where it holds fewer than one may.
     pub(crate) fn share(self: &Arc<Self>, client: IpAddr) -> Option<Share> {
+        let client = counted(client);
         let mut held = self.held();
         let of = held.entry(client).or_insert_with(|| Held {
             count: 0,
             turns: Arc::new(Semaphore::new(self.carried)),
+            roomy: Arc::new(Semaphore::new(EACH_ROOMY)),
         });
         (of.count < self.most).then(|| {
             of.count += 1;
@@ -190,6 +216,7 @@ impl Shares {
                 shares: Arc::clone(self),
                 client,
                 turns: Arc::clone(&of.turns),
+                roomy: Arc::clone(&of.roomy),
             }
         })
     }
@@ -207,6 +234,8 @@ pub(crate) struct Share {
     client: IpAddr,
     /// The turns its client has to be carried.
     turns: Arc<Semaphore>,
+    /// The places its client has for an answer carried in large buffers.
+    roomy: Arc<Semaphore>,
 }
 
 impl Share {

@@ -62,8 +62,8 @@ handed, and to no other, whatever it is asked.
   whole address, `CONNECT`, a path with a `.` or `..` step, two hosts, or a length that can
   be read two ways is answered `400`, and a head over 16 KiB or 100 fields `431`.
 - **It follows no redirect.** One within that server is passed on as a path, without its host
-  and its base URL. One to anywhere else is answered `502`, as is an answer that has whoever
-  asked go to an address after a while.
+  and its base URL. One to anywhere else is answered `502`. An answer that is no redirect
+  loses a `Location` or a `Refresh` that leads elsewhere, and is passed on without it.
 - **Only the stack's own door is believed about who asks.** From `LINE_GUARD` the fields
   `X-Forwarded-For`, `X-Forwarded-Proto` and `X-Forwarded-Host` pass as they came. From
   anybody else they are taken off, and the address that connected is named in
@@ -73,23 +73,30 @@ handed, and to no other, whatever it is asked.
   handed the SHA-256 of, or, where it was handed none, one a public authority made out to
   the address's name, and never at one inside its own container, nor at a link-local, multicast or
   unspecified address. A name is
-  resolved for each connection, and connected to at the addresses that answer gave.
+  resolved for each connection, those opened while it is looked up sharing the one answer, and
+  connected to at the addresses that answer gave.
 - **Where it cannot connect within 5 seconds, it closes the connection unanswered.** Once a
   request is passed on, it waits for as long as whoever asked does, and ends the request
-  there when they leave.
+  there when they leave: at once where the connection breaks, and within 30 seconds where they
+  only close it, which looks the same as having nothing more to send.
 - **It carries one request per connection**, and 128 at once from both ports together, of which
-  one client has at most 64. As many more wait up to 10 seconds for their turn, one client
+  one client has at most 64. A client is the address that asks, all those of one IPv6 `/64`
+  being one. As many more wait up to 10 seconds for their turn, one client
   having at most half of those too. Whoever gets none is answered `503`. Whoever connects has 10
-  seconds to send a whole head. The connection is closed where they fall silent for 30 seconds
+  seconds to send a whole head. Whoever sends a body is waited for 30 seconds in all, and one
+  second more for each 8 KiB they sent. The connection is closed where they fall silent for 30 seconds
   while sending a body, where the server takes nothing of what is sent to it for as long, where
   the server sends nothing more of an answer it began for 5 minutes, where whoever asked reads
   nothing of an answer for 4 hours, and where nobody says anything on a websocket for 5 minutes.
+- **Two clients together can still hold every place**, by asking for long answers and reading
+  them slowly, which looks the same as pausing films. Everybody else is answered `503`
+  meanwhile.
 - **It runs in 160 MiB.** The kernel holds little of each connection. For up to sixteen answers
   of 1 MiB or more at once it grows each direction to at most 2 MiB, so a film from a server at
   a distance keeps up. The two kernel settings below say so, and the line does not start where
   they say otherwise.
 - **A paused film keeps one of those sixteen places**, as does every other long answer until it
-  ends. Films beside it play as fast as before. While all sixteen are taken, one more film from a
+  ends. One client holds at most twelve of them. Films beside it play as fast as before. While all sixteen are taken, one more film from a
   server 20 ms away gets about 3 MB/s (24 Mbit/s). That lasts until one of the sixteen
   ends, such as a paused film that is closed.
 - **It holds no credential, and its log says nothing of a request.**
@@ -109,7 +116,8 @@ handed, and to no other, whatever it is asked.
 
 It refuses to start where one of these but the optional ones is missing, where any does not
 read or an address is not written in full, and where the address stands for the line itself.
-It says which.
+It says which. An address that leads back here by way of another proxy, such as the stack's own
+door, is not noticed: a request there goes round until no place is left, and is answered `503`.
 
 ## Building and testing
 

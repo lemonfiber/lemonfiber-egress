@@ -21,6 +21,9 @@ pub(crate) const TURN: Duration = Duration::from_secs(10);
 /// The most answers carried at once in the large buffers a film needs over a distance.
 pub(crate) const ROOMY: usize = 16;
 
+/// The most of those one client holds, so that its paused films leave some to everybody else.
+pub(crate) const EACH_ROOMY: usize = ROOMY * 3 / 4;
+
 /// The most bytes a head may take.
 pub(crate) const LONGEST_HEAD: usize = 16 * 1024;
 
@@ -33,6 +36,10 @@ pub(crate) const PATIENCE: Duration = Duration::from_secs(10);
 /// How long whoever sends a body may send nothing of it while the server waits for more,
 /// and the server may take nothing of what is sent to it.
 pub(crate) const SILENT: Duration = Duration::from_secs(30);
+
+/// How many bytes of a body buy whoever sends it one second more than [`SILENT`] of being
+/// waited for in all, so that nobody holds a place by sending next to nothing.
+pub(crate) const SLOWEST: u64 = 8 * 1024;
 
 /// How long whoever asked may read nothing of an answer that waits for them, as somebody
 /// who paused a film does.

@@ -1,6 +1,6 @@
 use hyper::header::{HeaderMap, HeaderValue, LOCATION, REFRESH};
 
-use super::stays;
+use super::{led as leads, stays};
 use crate::line::address::Address;
 use crate::line::fixtures::Tested;
 
@@ -141,5 +141,28 @@ fn asking_again_after_a_while_stays_and_asking_elsewhere_does_not() -> Tested {
         fields.append(REFRESH, HeaderValue::from_str(refresh)?);
         assert_eq!(stays(&mut fields, &address, "media"), expected, "{refresh}");
     }
+    Ok(())
+}
+
+#[test]
+fn an_answer_that_is_no_redirect_loses_what_leads_elsewhere_and_nothing_else() -> Tested {
+    let address = Address::read("http://192.168.1.20:8096/films")?;
+    for (location, refresh, kept) in [
+        ("http://other/x", "5", None),
+        ("/films/films/x", "5", Some("/films/x")),
+        ("/films/films/x", "0; url=http://other/", Some("/films/x")),
+        ("http://other/x", "0; url=http://other/", None),
+    ] {
+        let mut fields = HeaderMap::new();
+        fields.insert(LOCATION, HeaderValue::from_str(location)?);
+        fields.insert(REFRESH, HeaderValue::from_str(refresh)?);
+        assert!(leads(&mut fields, &address, "media", false));
+        let to = fields.get(LOCATION).and_then(|to| to.to_str().ok());
+        assert_eq!(to, kept, "{location} {refresh}");
+        assert_eq!(fields.contains_key(REFRESH), refresh == "5", "{location}");
+    }
+    let mut fields = HeaderMap::new();
+    fields.insert(LOCATION, HeaderValue::from_static("http://other/x"));
+    assert!(!leads(&mut fields, &address, "media", true));
     Ok(())
 }

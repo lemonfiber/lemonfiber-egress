@@ -263,6 +263,10 @@ jobs:
           set -euo pipefail
           id=$(docker inspect -f '{{.Id}}' "$1")
           group=$(sudo find /sys/fs/cgroup -maxdepth 4 -type d -name "*${id}*" | head -1)
+          if [ ! -e "${group}/memory.current" ]; then
+            echo "::error::what $1 holds cannot be read"
+            exit 1
+          fi
           until="$((SECONDS + $2))"
           most=0
           while [ "$SECONDS" -lt "$until" ] && [ -e "$group/memory.current" ]; do
@@ -284,17 +288,19 @@ jobs:
           line=$(bash line.sh line-check LINE_ADDRESS=https://172.17.0.1:9001/films/ "LINE_CERTIFICATE_SHA256=${pin}")
           echo "LINE=${line}" >> "$GITHUB_ENV"
       - name: What the line's kernel settings are stays inside its container
+        env:
+          BUSYBOX: public.ecr.aws/docker/library/busybox:1.37.0@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028
         run: |
           set -euo pipefail
           read_both() { "$@" cat /proc/sys/net/ipv4/tcp_rmem /proc/sys/net/ipv4/tcp_wmem | tr -s '\t\n' ' '; }
           here=$(read_both env)
-          docker run -d --name beside busybox sleep 600 > /dev/null
+          docker run -d --name beside "$BUSYBOX" sleep 600 > /dev/null
           before=$(read_both docker exec beside)
           docker run -d --name limited --read-only --cap-drop ALL --user 4321:4321 \
             --security-opt no-new-privileges --sysctl "net.ipv4.tcp_rmem=4096 131072 2097152" \
-            --sysctl "net.ipv4.tcp_wmem=4096 16384 2097152" busybox sleep 600 > /dev/null
+            --sysctl "net.ipv4.tcp_wmem=4096 16384 2097152" "$BUSYBOX" sleep 600 > /dev/null
           limited=$(read_both docker exec limited)
-          meanwhile=$(read_both docker run --rm busybox)
+          meanwhile=$(read_both docker run --rm "$BUSYBOX")
           echo "limited: ${limited}; this machine: ${here}; beside it: ${before}"
           if [ "$limited" != "4096 131072 2097152 4096 16384 2097152 " ]; then
             echo "::error::the container's own settings are ${limited}"
@@ -374,32 +380,50 @@ jobs:
             echo "::error::after the silent connections were let go, a request was answered ${afterwards}, not 200"
             exit 1
           fi
-      - name: The line holds the longest heads and slow readers encrypted on both sides, in every place there is
+      - name: The line holds the longest heads, slow readers and bodies nobody reads, encrypted on both sides, in every place
         run: |
           set -euo pipefail
           both=$(bash line.sh line-encrypted LINE_ADDRESS=https://172.17.0.1:9001 "LINE_CERTIFICATE_SHA256=${PIN}")
           cat > many.py <<'MANY'
-          """many.py <address> <path> <bytes in a head> <seconds> <requests>: as many encrypted requests at once, each
-          read slowly; 128 are to be answered and the others told that there is no turn for them."""
+          """many.py <address> <path> <bytes in a head> <seconds> <requests> <bodies>: as many encrypted requests at
+          once, each read slowly, the last <bodies> of them sending all the while a body nobody reads; 128 are to be
+          answered and the others told that there is no turn for them."""
           import asyncio
           import ssl
           import sys
 
           at, path = sys.argv[1:3]
-          head, lasting, many = map(int, sys.argv[3:])
+          head, lasting, many, bodies = map(int, sys.argv[3:])
+          BODY = 10_000_000
           trusting = ssl.create_default_context(cafile="certificate.pem")
 
 
+          async def sending(writer):
+              try:
+                  for _ in range(BODY // 16384):
+                      writer.write(bytes(16384))
+                      await writer.drain()
+              except OSError:
+                  pass
+
+
           async def one(place):
+              carrying = place >= many - bodies
+              if bodies and carrying:
+                  await asyncio.sleep(1)
               reader, writer = await asyncio.open_connection(
                   at, 8920, limit=4096, ssl=trusting, server_hostname="media"
               )
-              asked = f"GET {path} HTTP/1.1\r\nHost: media\r\nX-Forwarded-For: 10.0.0.{place % 4}\r\nX: "
+              asked = f"GET {path} HTTP/1.1\r\nHost: media\r\nX-Forwarded-For: 10.0.0.{place % 4}\r\n"
+              asked += f"Content-Length: {BODY}\r\nX: " if carrying else "X: "
               writer.write((asked.ljust(head - 4, "a") + "\r\n\r\n").encode())
+              body = asyncio.create_task(sending(writer)) if carrying else None
               answer = await reader.readexactly(12)
               for _ in range(lasting):
                   await asyncio.sleep(1)
                   await reader.read(1024)
+              if body:
+                  body.cancel()
               writer.close()
               return answer[9:].decode()
 
@@ -414,10 +438,10 @@ jobs:
           asyncio.run(everybody())
           MANY
           carried() {
-            local name="$1" at="$2" path="$3" head="$4" lasting="$5" many="$6"
+            local name="$1" at="$2" path="$3" head="$4" lasting="$5" many="$6" bodies="$7"
             bash held.sh "$name" 25 &
             sampling="$!"
-            if ! python3 many.py "$at" "$path" "$head" "$lasting" "$many"; then
+            if ! python3 many.py "$at" "$path" "$head" "$lasting" "$many" "$bodies"; then
               docker inspect -f '{{json .State}}' "$name"
               docker logs "$name"
               echo "::error::not every request was answered"
@@ -425,13 +449,17 @@ jobs:
             fi
             wait "$sampling"
           }
-          carried line-check "$LINE" /late 16000 0 128
-          carried line-encrypted "$both" /film 16000 20 256
-          docker stop --time 5 line-encrypted
-          if [ "$(docker inspect -f '{{.State.OOMKilled}}' line-encrypted)" != false ]; then
-            echo "::error::the line ran out of memory"
-            exit 1
-          fi
+          carried line-check "$LINE" /late 16000 0 128 0
+          carried line-encrypted "$both" /film 16000 20 256 0
+          bodies=$(bash line.sh line-bodies LINE_ADDRESS=https://172.17.0.1:9001 "LINE_CERTIFICATE_SHA256=${PIN}")
+          carried line-bodies "$bodies" /film 16000 20 256 240
+          docker stop --time 5 line-encrypted line-bodies
+          for name in line-encrypted line-bodies; do
+            if [ "$(docker inspect -f '{{.State.OOMKilled}}' "$name")" != false ]; then
+              echo "::error::the line ran out of memory"
+              exit 1
+            fi
+          done
       - name: The line stops when told
         run: |
           set -euo pipefail

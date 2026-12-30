@@ -28,6 +28,11 @@ impl Silence {
         }
     }
 
+    /// Have the next one last `longest` at most.
+    pub(crate) const fn at_most(&mut self, longest: Duration) {
+        self.longest = longest;
+    }
+
     /// `done`, which ends the silence where it is ready, or why it is given up once the
     /// silence it goes on has lasted too long.
     pub(crate) fn unless<T>(
