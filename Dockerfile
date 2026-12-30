@@ -3,7 +3,7 @@
 # The build stage compiles a static binary for the platform being built; the image
 # holds that binary and nothing else, with no shell and no package manager. Its
 # health check is the binary asking itself, since the image has no HTTP client to
-# ask with.
+# ask with. Run as `line`, the container is given the line's own health check.
 
 FROM rust:1.100.1-alpine3.22@sha256:419cec9d3164c20ff947f01dc63ac3f0c826d8dadb04946099353b05526ebfb5 AS build
 RUN apk add --no-cache musl-dev

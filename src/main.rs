@@ -6,15 +6,31 @@
 //! until it cannot, refusing to start where either cannot be read. Run as
 //! `egress health`, it asks the egress in its own container whether it answers. Run as
 //! `egress version`, it prints its name and version.
+//!
+//! Run as `egress line`, it is the line instead: it stands in the stack in place of a
+//! media server lemonfiber does not run, and carries requests to that server's one address
+//! and nowhere else until it is told to stop. `egress line health` asks the line in its own
+//! container whether it answers.
 
 mod health;
 mod hosts;
+mod line;
 mod machine;
 mod tunnel;
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::process::ExitCode;
 use std::sync::Arc;
+
+use line::{
+    carrying, certificate, kernel,
+    places::Places,
+    reaching,
+    settings::{Settings, ADDRESS},
+    Saying,
+};
+use tokio::net::TcpListener;
+use tokio::signal::unix::{signal, SignalKind};
 
 /// Where it listens inside its container.
 const LISTEN: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), tunnel::PORT);
@@ -38,6 +54,11 @@ async fn main() -> ExitCode {
             println!("egress {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
         }
+        Some("line") => match std::env::args().nth(2).as_deref() {
+            None => said(line().await),
+            Some("health") => said(line_health().await),
+            Some(other) => said(Err(format!("{other:?} is not something it does"))),
+        },
         Some(other) => {
             eprintln!("egress: {other:?} is not something it does");
             ExitCode::FAILURE
@@ -77,4 +98,71 @@ async fn carry() -> ExitCode {
         eprintln!("egress: nothing is carried on {LISTEN}: {stopped}");
     }
     ExitCode::FAILURE
+}
+
+/// How the line ended, said where it is a failure.
+fn said(ended: Result<(), String>) -> ExitCode {
+    match ended {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(why) => {
+            eprintln!("line: {why}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// What the environment hands over under `name`.
+fn handed(name: &str) -> Option<String> {
+    std::env::var(name).ok()
+}
+
+/// Carry requests to the one address from both ports until told to stop.
+async fn line() -> Result<(), String> {
+    let settings = Settings::read(handed)?;
+    kernel::bounded(&kernel::setting)?;
+    let saying: Saying = Arc::new(|said| eprintln!("line: {said}"));
+    let presented = certificate::presented(&settings.certificate, Arc::clone(&saying))?;
+    let reaching = reaching::Reaching::to(
+        settings.address,
+        settings.this_machine,
+        settings.pin,
+        Arc::new(lemonfiber_outward::resolve::Lookup),
+    )?
+    .listening_on(&[settings.port, settings.tls_port]);
+    if reaching.leads_back().await {
+        return Err(format!("{ADDRESS} stands for the line itself"));
+    }
+    let carried =
+        Arc::new(carrying::Line::new(reaching, Arc::clone(&saying)).behind(settings.guard));
+    let places = Places::default();
+    let plain = listening(settings.port).await?;
+    let encrypted = listening(settings.tls_port).await?;
+    let mut stopping =
+        signal(SignalKind::terminate()).map_err(|why| format!("it cannot be stopped: {why}"))?;
+    saying(&format!(
+        "listening on port {} and, encrypted, on port {}",
+        settings.port, settings.tls_port
+    ));
+    tokio::select! {
+        () = carrying::serve(plain, Arc::clone(&carried), None, places.clone()) => {}
+        () = carrying::serve(encrypted, carried, Some(presented), places) => {}
+        _ = stopping.recv() => {}
+    }
+    Ok(())
+}
+
+/// Whether the line in this container answers on both its ports.
+async fn line_health() -> Result<(), String> {
+    let settings = Settings::read(handed)?;
+    let pin = certificate::fingerprint(&settings.certificate)?;
+    let here = |port| SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
+    line::health::up(here(settings.port), here(settings.tls_port), pin).await
+}
+
+/// A listener on `port` inside the container.
+async fn listening(port: u16) -> Result<TcpListener, String> {
+    let at = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), port);
+    TcpListener::bind(at)
+        .await
+        .map_err(|why| format!("nothing is carried on {at}: {why}"))
 }
