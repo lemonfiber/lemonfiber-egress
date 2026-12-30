@@ -15,7 +15,7 @@ async fn whoever_is_refused_while_sending_is_read_away_and_nobody_else() -> Test
         let (here, mut there) = tokio::io::duplex(PIECE);
         let mut here = Ending::new(here, Arc::new(AtomicBool::new(refused)));
         let sending = tokio::spawn(async move {
-            let sent = there.write_all(&[7; 8 * PIECE]).await.is_ok();
+            let sent = there.write_all(&vec![7; 8 * PIECE]).await.is_ok();
             let mut answer = String::new();
             let _ = there.read_to_string(&mut answer).await;
             (sent, answer)
