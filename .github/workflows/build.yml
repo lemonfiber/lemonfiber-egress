@@ -181,8 +181,7 @@ jobs:
             echo "::error::handed nothing, the line ended with ${code} saying '${said}'"
             exit 1
           fi
-      # The server on the runner sends a film of 256 MiB, unencrypted on 9000 and encrypted on
-      # 9001, or answers a path ending in `/late` only after 15 seconds. The runner stands in
+      # The server on the runner is encrypted. It sends a film of 256 MiB, or answers a path ending in `/late` only after 15 seconds. The runner stands in
       # for the stack's door, so each caller names the client it asks for.
       - name: A server on the runner, and the line's certificate
         run: |
@@ -194,7 +193,6 @@ jobs:
           chmod -R a+rX held
           cat > server.py <<'SERVER'
           import ssl
-          import threading
           import time
           from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -225,14 +223,13 @@ jobs:
               daemon_threads = True
 
 
-          plain, encrypted = (Server(("0.0.0.0", port), Films) for port in (9000, 9001))
+          server = Server(("0.0.0.0", 9001), Films)
           context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
           context.load_cert_chain("certificate.pem", "key.pem")
-          encrypted.socket = context.wrap_socket(
-              encrypted.socket, server_side=True, do_handshake_on_connect=False
+          server.socket = context.wrap_socket(
+              server.socket, server_side=True, do_handshake_on_connect=False
           )
-          threading.Thread(target=plain.serve_forever, daemon=True).start()
-          encrypted.serve_forever()
+          server.serve_forever()
           SERVER
           nohup python3 server.py > server.log 2>&1 &
           cat > line.sh <<'LINE'
@@ -282,7 +279,10 @@ jobs:
             exit 1
           fi
           HELD
-          echo "LINE=$(bash line.sh line-check LINE_ADDRESS=http://172.17.0.1:9000/films/)" >> "$GITHUB_ENV"
+          pin=$(openssl x509 -in certificate.pem -outform der | sha256sum | cut -d' ' -f1)
+          echo "PIN=${pin}" >> "$GITHUB_ENV"
+          line=$(bash line.sh line-check LINE_ADDRESS=https://172.17.0.1:9001/films/ "LINE_CERTIFICATE_SHA256=${pin}")
+          echo "LINE=${line}" >> "$GITHUB_ENV"
       - name: What the line's kernel settings are stays inside its container
         run: |
           set -euo pipefail
@@ -309,8 +309,8 @@ jobs:
       - name: The line does not start where its kernel settings are missing, and says what to set
         run: |
           set -euo pipefail
-          said=$(docker run --rm -v "${PWD}/held:/held:ro" -e LINE_ADDRESS=http://172.17.0.1:9000 \
-            -e LINE_THIS_MACHINE=172.17.0.1 -e LINE_PORT=8096 -e LINE_TLS_PORT=8920 \
+          said=$(docker run --rm -v "${PWD}/held:/held:ro" -e LINE_ADDRESS=https://172.17.0.1:9001 \
+            -e "LINE_CERTIFICATE_SHA256=${PIN}" -e LINE_THIS_MACHINE=172.17.0.1 -e LINE_PORT=8096 -e LINE_TLS_PORT=8920 \
             -e LINE_CERTIFICATE=/held/internal.p12 egress:check line 2>&1) && started=yes || started=no
           echo "$said"
           if [ "$started" != no ] || [[ "$said" != *'--sysctl "net.ipv4.tcp_rmem=4096 131072 2097152"'* ]]; then
@@ -326,7 +326,7 @@ jobs:
             if [ $((film % 2)) -eq 0 ]; then
               asked=(--cacert certificate.pem --connect-to "media:8920:${LINE}:8920" https://media:8920/film)
             else
-              asked=("http://${LINE}:8096/film")
+              asked=("${LINE}:8096/film")
             fi
             curl -sS --fail --max-time 120 --limit-rate 20M -o /dev/null -w '%{size_download}\n' \
               -H "X-Forwarded-For: 10.0.0.${film}" "${asked[@]}" > "film-${film}" &
@@ -361,7 +361,7 @@ jobs:
             [ -e silent ] && break
             sleep 0.1
           done
-          ask() { curl -sS --max-time 25 -o /dev/null -w '%{http_code}' "http://${LINE}:8096/late" || true; }
+          ask() { curl -sS --max-time 25 -o /dev/null -w '%{http_code}' "${LINE}:8096/late" || true; }
           meanwhile=$(ask)
           if [ "$meanwhile" != 503 ]; then
             echo "::error::while every place was held in silence, a request was answered ${meanwhile}, not 503"
@@ -377,8 +377,7 @@ jobs:
       - name: The line holds the longest heads and slow readers encrypted on both sides, in every place there is
         run: |
           set -euo pipefail
-          pin=$(openssl x509 -in certificate.pem -outform der | sha256sum | cut -d' ' -f1)
-          both=$(bash line.sh line-encrypted LINE_ADDRESS=https://172.17.0.1:9001 "LINE_CERTIFICATE_SHA256=${pin}")
+          both=$(bash line.sh line-encrypted LINE_ADDRESS=https://172.17.0.1:9001 "LINE_CERTIFICATE_SHA256=${PIN}")
           cat > many.py <<'MANY'
           """many.py <address> <path> <bytes in a head> <seconds> <requests>: as many encrypted requests at once, each
           read slowly; 128 are to be answered and the others told that there is no turn for them."""
@@ -415,11 +414,12 @@ jobs:
           asyncio.run(everybody())
           MANY
           carried() {
-            bash held.sh "$1" 25 &
+            local name="$1" at="$2" path="$3" head="$4" lasting="$5" many="$6"
+            bash held.sh "$name" 25 &
             sampling="$!"
-            if ! python3 many.py "$2" "$3" "$4" "$5" "$6"; then
-              docker inspect -f '{{json .State}}' "$1"
-              docker logs "$1"
+            if ! python3 many.py "$at" "$path" "$head" "$lasting" "$many"; then
+              docker inspect -f '{{json .State}}' "$name"
+              docker logs "$name"
               echo "::error::not every request was answered"
               exit 1
             fi

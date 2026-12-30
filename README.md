@@ -88,6 +88,10 @@ handed, and to no other, whatever it is asked.
   of 1 MiB or more at once it grows each direction to at most 2 MiB, so a film from a server at
   a distance keeps up. The two kernel settings below say so, and the line does not start where
   they say otherwise.
+- **A paused film keeps one of those sixteen places**, as does every other long answer until it
+  ends. Films beside it play as fast as before. While all sixteen are taken, one more film from a
+  server 20 ms away gets about 3 MB/s (24 Mbit/s). That lasts until one of the sixteen
+  ends, such as a paused film that is closed.
 - **It holds no credential, and its log says nothing of a request.**
 
 | | |
