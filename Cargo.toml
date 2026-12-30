@@ -21,7 +21,7 @@ hyper = { version = "1", default-features = false, features = ["client", "http1"
 hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
 # The PKCS#12 the core writes the internal TLS port's certificate in, read as the core
 # reads it, without the older ciphers of its default feature.
-p12-keystore = { version = "=0.4.3", default-features = false }
+p12-keystore = { version = "=0.4.4", default-features = false }
 percent-encoding = "2"
 ring = "0.17"
 # Over aws-lc-rs, preferring a post-quantum key exchange where the peer offers one.
