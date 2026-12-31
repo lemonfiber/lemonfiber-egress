@@ -9,7 +9,7 @@ use super::{Answered, Asking, Found, MOST};
 use crate::line::fixtures::{loopback as here, made, vouching, Names, Server, Tested};
 use crate::line::reaching::sha256;
 use crate::line::reaching::tests::encrypting;
-use crate::line::settings::{ADDRESS, PIN};
+use crate::line::settings::{Through, ADDRESS, PIN};
 
 const ABOUT: &str = r#"{"Id":"4815"}"#;
 
@@ -265,5 +265,30 @@ async fn no_address_of_the_container_or_of_a_link_alone_is_connected_to() -> Tes
         .await;
     assert!(named.is_err());
     assert_eq!(server.opened(), 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_server_on_another_machine_is_asked_through_the_place_that_reaches_it() -> Tested {
+    let made = made()?;
+    let pin = sha256(made.cert.der());
+    let encrypting = encrypting(&made, rustls::ALL_VERSIONS)?;
+    let server = Server::presenting(Some(encrypting), &answer()).await?;
+    let through = |pin: String| {
+        asking("http://media.home:8096/films", None).map(|asking| Asking {
+            through: Some(Through { at: server.at, pin }),
+            ..asking
+        })
+    };
+    let nobody = || Names::standing_for(&[]);
+
+    assert_eq!(through(pin)?.found(nobody()).await?, told(None));
+    let head = server.last().to_lowercase();
+    assert!(head.starts_with("get /films/about http/1.1"), "{head}");
+    assert!(head.contains("host: media.home:8096"), "{head}");
+
+    let another = through("0".repeat(64))?.found(nobody()).await;
+    assert!(another.is_err_and(|why| why.contains("another certificate")));
+    assert_eq!(server.heads.all().len(), 1);
     Ok(())
 }

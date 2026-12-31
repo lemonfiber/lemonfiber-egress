@@ -6,7 +6,7 @@ rust-version = "1.95"
 repository = "https://github.com/lemonfiber/lemonfiber-egress"
 authors = ["NightWorks.io"]
 license-file = "LICENSE"
-description = "The egress: the one way out of a service with no route off the host, tunnelling to the hosts it is handed alone; and the line, which carries requests to the one media server it is handed"
+description = "The egress: the one way out of a service with no route off the host, tunnelling to the hosts it is handed alone; the line, which carries requests to the one media server it is handed; and both ends of the connection to one on another machine"
 publish = false
 
 [[bin]]
@@ -37,8 +37,12 @@ webpki-roots = "1"
 # The ranges no tunnel goes to, and the resolver a name is asked of, from the core at the
 # commit the train releases this build with (ADR-0033), so the egress, the fence and the
 # core's check on a name refuse the same ones.
-lemonfiber-outward = { git = "https://github.com/lemonfiber/lemonfiber", rev = "99865f3c4236b84778a369ecef888b15ca28e89f" }
-lemonfiber-ports = { git = "https://github.com/lemonfiber/lemonfiber", rev = "99865f3c4236b84778a369ecef888b15ca28e89f" }
+# Both ends of the connection a program beside a media server on another machine calls with,
+# and the randomness behind its keys.
+lemonfiber-far = { git = "https://github.com/lemonfiber/lemonfiber", rev = "84eafdc9c9e133c031375a00996e602fd6ad997f" }
+lemonfiber-outward = { git = "https://github.com/lemonfiber/lemonfiber", rev = "84eafdc9c9e133c031375a00996e602fd6ad997f" }
+lemonfiber-random = { git = "https://github.com/lemonfiber/lemonfiber", rev = "84eafdc9c9e133c031375a00996e602fd6ad997f" }
+lemonfiber-ports = { git = "https://github.com/lemonfiber/lemonfiber", rev = "84eafdc9c9e133c031375a00996e602fd6ad997f" }
 
 [dev-dependencies]
 # A resolver standing in for the world's, answering what a test chooses.

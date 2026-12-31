@@ -10,7 +10,8 @@ it yourself: lemonfiber writes an egress beside each service whose manifest decl
 `egress`, hands it the hosts that manifest names, and the bundle pins the image.
 
 The same image is also the line: the program that stands in a stack in place of the media
-server where somebody connects their own. [What the line does](#the-line) is below.
+server where somebody connects their own. [What the line does](#the-line) is below. It also holds both
+ends of the road to such a server [on another machine](#a-server-on-another-machine).
 
 ## Why it exists
 
@@ -108,6 +109,7 @@ handed, and to no other, whatever it is asked.
 | `LINE_ADDRESS` | The one address, base URL included, such as `http://192.168.1.20:8096/films` |
 | `LINE_THIS_MACHINE` | This machine's addresses, separated by commas. It may be empty where the address is `https` |
 | `LINE_CERTIFICATE_SHA256` | Optional, for an `https` address: the SHA-256 of the one certificate accepted there, in lower-case hexadecimal |
+| `LINE_THROUGH`, `LINE_THROUGH_CERTIFICATE_SHA256` | Optional, for an `http` address on another machine: the one IP address and port every connection is opened to instead, encrypted, and the SHA-256 of the one certificate accepted there. `LINE_THIS_MACHINE` is then empty |
 | `LINE_GUARD` | Optional: the one address the stack's guarded door asks from |
 | `LINE_PORT`, `LINE_TLS_PORT` | The two ports it listens on, the second encrypted |
 | Kernel settings | `net.ipv4.tcp_rmem=4096 131072 2097152` and `net.ipv4.tcp_wmem=4096 16384 2097152`, as `--sysctl` of its container, which needs a network of its own |
@@ -119,6 +121,39 @@ It refuses to start where one of these but the optional ones is missing, where a
 read or an address is not written in full, and where the address stands for the line itself.
 It says which. An address that leads back here by way of another proxy, such as the stack's own
 door, is not noticed: a request there goes round until no place is left, and is answered `503`.
+
+## A server on another machine
+
+A server on another machine that answers unencrypted is reached through a small program beside
+it, which is this image too. It calls the stack, encrypted, and holds that connection open.
+Both ends are the core's `lemonfiber-far`.
+
+`egress join <code>` is the program. You do not write that command yourself: lemonfiber shows
+it, with the code in it.
+
+- **It listens on no port.** It calls the one address in the code, and says nothing there
+  before the certificate is the one in the code.
+- **It carries to one server**, the one in the code, which has to be on its own machine, and
+  only what begins as an HTTP request for a path.
+- **The stack can tell it three things**: to carry a request, to say whether the server
+  answers, and to throw its key away. No address, no command and no other version.
+- **Its key is made there and never leaves it.** It is kept in `/key`, where a volume belongs.
+- **It shows a number** in its log, which you type where lemonfiber asks for it.
+- **It does not narrow what the stack can ask of that server.** Whoever broke into the stack
+  can ask it whatever lemonfiber may.
+- `egress join --signed-in <code>` says that it runs only once somebody signed in there.
+
+`egress far` is the stack's end, which lemonfiber writes into the stack. It takes the calls of
+that one program and carries over them what the line asks. `egress far health` is its health
+check, which asks neither the program nor the server.
+
+| | |
+| --- | --- |
+| `FAR_PORT` | The port the program calls on, the only one that is published |
+| `FAR_ASKED`, `FAR_LINE` | The one address and port it is asked on, and the one address the line asks from. They belong on a network with the line alone |
+| `FAR_CERTIFICATE` | The path of the PKCS#12, with an empty password, holding the certificate both ports present |
+| `FAR_OFFERED`, `FAR_MET` | The path of what lemonfiber offers, and of what this end met. It holds the secret and the key as hashes |
+| Privilege | None, for either end: any user, every capability dropped and a read-only root |
 
 ## Building and testing
 

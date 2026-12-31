@@ -16,6 +16,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{watch, Semaphore};
 use tokio::time::Instant;
+use tokio_rustls::client::TlsStream;
 use tokio_rustls::TlsConnector;
 use url::Host;
 
@@ -23,6 +24,7 @@ use lemonfiber_ports::resolve::Resolver;
 
 use crate::line::address::Address;
 use crate::line::limits::{BESIDE_RECEIVED, HELD_ENCRYPTED, SMALL_RECEIVED, SMALL_SENT};
+use crate::line::settings::Through;
 use crate::machine::Machine;
 
 /// How long connecting may take, the name looked up and the encryption agreed included.
@@ -72,6 +74,8 @@ pub(crate) struct Reaching {
     resolver: Arc<dyn Resolver>,
     /// What agrees the encryption and with whom, where the address is encrypted.
     encrypting: Option<(TlsConnector, ServerName<'static>)>,
+    /// The one place every connection is opened to instead, where there is one.
+    through: Option<SocketAddr>,
     /// The ports the line itself listens on.
     own: Vec<u16>,
     /// The places for a lookup.
@@ -122,10 +126,29 @@ impl Reaching {
             this_machine,
             resolver,
             encrypting,
+            through: None,
             own: Vec::new(),
             looking: Arc::new(Semaphore::new(LOOKUPS)),
             last: Mutex::default(),
         })
+    }
+
+    /// The same, opening every connection to the place `through` names and to nothing else,
+    /// where it names one.
+    ///
+    /// # Errors
+    ///
+    /// Where its encryption cannot be set up.
+    pub(crate) fn through(mut self, through: Option<&Through>) -> Result<Self, String> {
+        if let Some(Through { at, pin }) = through {
+            let config = trust(Some(pin.clone()), RootCertStore::empty()).map_err(Unset)?;
+            self.encrypting = Some((
+                TlsConnector::from(Arc::new(config)),
+                ServerName::from(at.ip()),
+            ));
+            self.through = Some(*at);
+        }
+        Ok(self)
     }
 
     /// The same, from a line that listens on `ports`, where it never connects to itself.
@@ -138,16 +161,19 @@ impl Reaching {
     /// Whether the address stands for the line itself. One that cannot be looked up now is
     /// not said to.
     pub(crate) async fn leads_back(&self) -> bool {
+        if let Some(at) = self.through {
+            return self.is_the_line(at);
+        }
+        let port = self.address.port();
+        let line = |ip| self.is_the_line(SocketAddr::new(ip, port));
         tokio::time::timeout(CONNECTING, self.found())
             .await
-            .is_ok_and(|found| {
-                found.is_ok_and(|found| found.into_iter().any(|ip| self.is_the_line(ip)))
-            })
+            .is_ok_and(|found| found.is_ok_and(|found| found.into_iter().any(line)))
     }
 
-    /// Whether the line itself listens at `ip` on the address's port.
-    fn is_the_line(&self, ip: IpAddr) -> bool {
-        self.own.contains(&self.address.port()) && UdpSocket::bind((ip, 0)).is_ok()
+    /// Whether the line itself listens at `at`.
+    fn is_the_line(&self, at: SocketAddr) -> bool {
+        self.own.contains(&at.port()) && UdpSocket::bind((at.ip(), 0)).is_ok()
     }
 
     /// Whether a connection may be opened to `ip`: without encryption to this machine alone,
@@ -158,7 +184,7 @@ impl Reaching {
         } else {
             self.this_machine.holds(ip)
         };
-        reached && !self.is_the_line(ip)
+        reached && !self.is_the_line(SocketAddr::new(ip, self.address.port()))
     }
 
     /// Every address the host stands for now.
@@ -239,8 +265,12 @@ impl Reaching {
         Ok(Connected { stream, socket })
     }
 
-    /// Where the address stands now: each place a connection may be opened to.
+    /// Where the address stands now, or the place to go through: each place a connection may
+    /// be opened to.
     async fn standing_at(&self) -> io::Result<Vec<SocketAddr>> {
+        if let Some(at) = self.through {
+            return Ok(vec![at]);
+        }
         let port = self.address.port();
         let standing: Vec<SocketAddr> = self
             .found()
@@ -258,18 +288,18 @@ impl Reaching {
     }
 }
 
-/// Agree an encrypted connection with `at`, which presents the certificate whose SHA-256 is
-/// `pin`.
+/// An encrypted connection to `at`, which presents the certificate whose SHA-256 is `pin`.
 ///
 /// # Errors
 ///
 /// Where nothing is there, or it presents another.
-pub(crate) async fn presents(at: SocketAddr, pin: String) -> io::Result<()> {
+pub(crate) async fn presents(at: SocketAddr, pin: String) -> io::Result<TlsStream<TcpStream>> {
     let config = trust(Some(pin), RootCertStore::empty()).map_err(io::Error::other)?;
     let stream = TcpStream::connect(at).await?;
     let name = ServerName::from(at.ip());
-    let connecting = TlsConnector::from(Arc::new(config)).connect(name, stream);
-    connecting.await.map(drop)
+    TlsConnector::from(Arc::new(config))
+        .connect(name, stream)
+        .await
 }
 
 /// Have `stream` send at once what it is given, and notice an end that is no longer there.

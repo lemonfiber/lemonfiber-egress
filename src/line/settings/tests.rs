@@ -53,6 +53,71 @@ fn an_encrypted_address_needs_no_address_of_this_machine_and_takes_a_pin() -> Te
     Ok(())
 }
 
+/// Where the line goes through in these tests.
+const THROUGH: (&str, Option<&str>) = ("LINE_THROUGH", Some("10.80.96.50:8922"));
+
+#[test]
+fn a_place_to_go_through_is_read_with_its_certificate_and_no_address_of_this_machine() -> Tested {
+    let settings = read(&[
+        ("LINE_THIS_MACHINE", Some("")),
+        THROUGH,
+        ("LINE_THROUGH_CERTIFICATE_SHA256", Some(PIN)),
+    ])?;
+    assert_eq!(settings.address.authority(), "192.168.1.20:8096");
+    let through = settings.through.map(|through| (through.at, through.pin));
+    assert_eq!(through, Some(("10.80.96.50:8922".parse()?, PIN.to_owned())));
+    let empty = read(&[
+        ("LINE_THROUGH", Some("")),
+        ("LINE_THROUGH_CERTIFICATE_SHA256", Some("")),
+    ])?;
+    assert_eq!(empty.through, None);
+    Ok(())
+}
+
+#[test]
+fn half_a_place_to_go_through_or_one_beside_another_road_is_refused() {
+    let machine = ("LINE_THIS_MACHINE", Some(""));
+    let pin = ("LINE_THROUGH_CERTIFICATE_SHA256", Some(PIN));
+    for (over, named) in [
+        (vec![machine, THROUGH], "LINE_THROUGH_CERTIFICATE_SHA256 is"),
+        (vec![machine, pin], "LINE_THROUGH is not set"),
+        (vec![THROUGH, pin], "LINE_THIS_MACHINE names an address"),
+        (
+            vec![
+                machine,
+                THROUGH,
+                pin,
+                ("LINE_ADDRESS", Some("https://films.example.org")),
+            ],
+            "for an address that is https",
+        ),
+        (
+            vec![
+                machine,
+                THROUGH,
+                ("LINE_THROUGH_CERTIFICATE_SHA256", Some("handed")),
+            ],
+            "LINE_THROUGH_CERTIFICATE_SHA256 is not a SHA-256",
+        ),
+        (
+            vec![machine, pin, ("LINE_THROUGH", Some("handed:8922"))],
+            "LINE_THROUGH is not an address and a port",
+        ),
+        (
+            vec![machine, pin, ("LINE_THROUGH", Some("127.0.0.1:8922"))],
+            "LINE_THROUGH is not an address and a port",
+        ),
+        (
+            vec![machine, pin, ("LINE_THROUGH", Some("10.80.96.50:0"))],
+            "LINE_THROUGH is not an address and a port",
+        ),
+    ] {
+        let why = read(&over).err().unwrap_or_default();
+        assert!(why.contains(named), "{over:?}: {why}");
+        assert!(!why.contains("handed"), "{why}");
+    }
+}
+
 #[test]
 fn it_refuses_to_start_naming_what_is_missing_or_does_not_read() {
     let https = ("LINE_ADDRESS", Some("https://films.example.org"));

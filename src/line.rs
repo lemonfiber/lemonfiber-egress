@@ -26,4 +26,4 @@ use std::sync::Arc;
 pub(crate) type Saying = Arc<dyn Fn(&str) + Send + Sync>;
 
 #[cfg(test)]
-mod fixtures;
+pub(crate) mod fixtures;

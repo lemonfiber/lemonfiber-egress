@@ -477,3 +477,208 @@ jobs:
             echo "::error::told to stop, the line ended with '${ended}'"
             exit 1
           fi
+
+  # The road to a server on another machine, whole: a server on the runner that answers
+  # unencrypted, the program beside it, the stack's end it calls over a published port, and the
+  # line in front of that. The program listens on nothing, a second use of its command is
+  # refused, neither end writes a secret down in its log, and it goes once it is told to.
+  elsewhere:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build
+        run: docker build -t egress:check .
+      - name: A server on the runner, and what lemonfiber writes
+        run: |
+          set -euo pipefail
+          mkdir -p far line films/films
+          head -c 67108864 /dev/urandom > films/films/film
+          printf '{"Id":"4815"}' > films/films/about
+          python3 -m http.server 9002 --directory films > server.log 2>&1 &
+          for name in far line; do
+            openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 \
+              -subj "/CN=${name}" -addext "subjectAltName=DNS:${name}" -keyout key.pem -out "${name}.pem"
+            openssl pkcs12 -export -passout pass: -inkey key.pem -in "${name}.pem" -out "${name}/certificate.p12"
+            rm key.pem
+          done
+          secret=$(openssl rand -hex 16)
+          offer() {
+            printf '{"secret":"%s","until":%s,"settled":%s,"wanted":%s}' \
+              "$(printf '%s' "$secret" | sha256sum | cut -d' ' -f1)" "$(($(date +%s) + 600))" "$1" "$2" > far/offered.new
+            chmod a+r far/offered.new
+            mv far/offered.new far/offered.json
+          }
+          declare -f offer > offer.sh
+          offer false true
+          chmod a+rX far line far/certificate.p12 line/certificate.p12
+          chmod a+w far
+          pin=$(openssl x509 -in far.pem -outform der | sha256sum | cut -d' ' -f1)
+          {
+            echo "secret=${secret}"
+            echo "PIN=${pin}"
+            echo "CODE=172.17.0.1:18921,${pin},host.docker.internal:9002,${secret}"
+          } >> "$GITHUB_ENV"
+          docker network create --internal --subnet 10.80.96.48/28 between
+          docker network create called
+      - name: The stack's end and the line, on a network of their own
+        run: |
+          set -euo pipefail
+          confined=(--read-only --cap-drop ALL --security-opt no-new-privileges --user 4321:4321)
+          docker create --name far "${confined[@]}" --memory 64m --network called -p 18921:8921 -v "${PWD}/far:/far" \
+            -e FAR_PORT=8921 -e FAR_ASKED=10.80.96.50:8922 -e FAR_LINE=10.80.96.51 \
+            -e FAR_CERTIFICATE=/far/certificate.p12 -e FAR_OFFERED=/far/offered.json -e FAR_MET=/far/met.json \
+            --no-healthcheck egress:check far
+          docker network connect --ip 10.80.96.50 between far
+          docker start far
+          docker run -d --name line "${confined[@]}" --memory 160m --network between --ip 10.80.96.51 \
+            --sysctl "net.ipv4.tcp_rmem=4096 131072 2097152" --sysctl "net.ipv4.tcp_wmem=4096 16384 2097152" \
+            -v "${PWD}/line:/held:ro" -e LINE_ADDRESS=http://192.0.2.20:8096/films -e LINE_THIS_MACHINE= \
+            -e LINE_THROUGH=10.80.96.50:8922 -e "LINE_THROUGH_CERTIFICATE_SHA256=${PIN}" \
+            -e LINE_PORT=8096 -e LINE_TLS_PORT=8920 -e LINE_CERTIFICATE=/held/certificate.p12 egress:check line
+          for one in "far far" "line line"; do
+            read -r name role <<< "$one"
+            up=no
+            for _ in $(seq 1 20); do
+              if docker exec "$name" /egress "$role" health; then
+                up=yes
+                break
+              fi
+              sleep 1
+            done
+            if [ "$up" != yes ]; then
+              docker logs "$name"
+              echo "::error::${name} did not answer its health"
+              exit 1
+            fi
+          done
+      - name: The program joins, listens on nothing, and shows the number the stack's end has
+        run: |
+          set -euo pipefail
+          cat > join.sh <<'JOIN'
+          docker run -d --name "$1" --no-healthcheck --read-only --cap-drop ALL --security-opt no-new-privileges \
+            --memory 64m --add-host host.docker.internal:host-gateway -v "$1:/key" egress:check join "$CODE"
+          JOIN
+          bash join.sh program
+          for _ in $(seq 1 30); do
+            docker logs program 2>&1 | grep -c "the stack is reached" > /dev/null && break
+            sleep 1
+          done
+          docker logs program
+          shown=$(docker logs program 2>&1 | sed -n 's/.*asks for it: //p')
+          met=$(sudo jq -r .number far/met.json)
+          if [ -z "$shown" ] || [ "$shown" != "$met" ]; then
+            echo "::error::the program shows '${shown}' and the stack's end has '${met}'"
+            exit 1
+          fi
+          sudo jq '{heard, tried, refused}' far/met.json
+          listening=$(sudo nsenter -t "$(docker inspect -f '{{.State.Pid}}' program)" -n ss -Hltnu)
+          if [ -n "$listening" ]; then
+            echo "::error::the program listens: ${listening}"
+            exit 1
+          fi
+      - name: A film arrives whole, and the server is asked through the same road before
+        run: |
+          set -euo pipefail
+          curl -sS --fail --max-time 60 -o film http://10.80.96.51:8096/film
+          cmp film films/films/film
+          part=$(curl -sS --fail --max-time 10 http://10.80.96.51:8096/about)
+          said=$(docker run --rm --read-only --cap-drop ALL --network between --ip 10.80.96.52 \
+            -e LINE_ADDRESS=http://192.0.2.20:8096/films -e LINE_THROUGH=10.80.96.50:8922 \
+            -e "LINE_THROUGH_CERTIFICATE_SHA256=${PIN}" egress:check line ask /about || true)
+          echo "the line: ${part}; from another address than the line's: ${said}"
+          if [ "$part" != '{"Id":"4815"}' ] || [[ "$said" == *4815* ]]; then
+            echo "::error::the server was not asked through the line, or was asked by another than the line"
+            exit 1
+          fi
+          docker stop --time 5 line
+          said=$(docker run --rm --read-only --cap-drop ALL --network between --ip 10.80.96.51 \
+            -e LINE_ADDRESS=http://192.0.2.20:8096/films -e LINE_THROUGH=10.80.96.50:8922 \
+            -e "LINE_THROUGH_CERTIFICATE_SHA256=${PIN}" egress:check line ask /about)
+          echo "$said"
+          docker start line
+          if [ "$(jq -r '.body | fromjson | .Id' <<< "$said")" != 4815 ]; then
+            echo "::error::before the line stands there, the server was not asked"
+            exit 1
+          fi
+      - name: Cut off and back, the program calls again by itself
+        run: |
+          set -euo pipefail
+          docker restart --time 5 far
+          back=no
+          for _ in $(seq 1 60); do
+            if curl -sS --fail --max-time 15 -o /dev/null http://10.80.96.51:8096/about; then
+              back=yes
+              break
+            fi
+            sleep 1
+          done
+          if [ "$back" != yes ]; then
+            docker logs program
+            docker logs far
+            echo "::error::the program did not come back"
+            exit 1
+          fi
+      - name: Once connecting is finished, the same command elsewhere is refused and cuts nothing
+        run: |
+          set -euo pipefail
+          source offer.sh
+          offer true true
+          bash join.sh stranger
+          sleep 5
+          docker logs stranger
+          sudo jq '{tried, refused}' far/met.json
+          curl -sS --fail --max-time 15 -o /dev/null http://10.80.96.51:8096/about
+          if [ "$(sudo jq -r '.tried[0].why' far/met.json)" != used ] || docker logs stranger 2>&1 | grep "asks for it"; then
+            echo "::error::a second use was not named, or was shown a number"
+            exit 1
+          fi
+      - name: Neither end writes the secret or the key down
+        run: |
+          set -euo pipefail
+          key=$(sudo jq -r .key "$(docker volume inspect -f '{{.Mountpoint}}' program)/joined.json")
+          logs=$(docker logs program 2>&1; docker logs far 2>&1; docker logs line 2>&1)
+          for kept in "$secret" "$key"; do
+            if [ "${#kept}" -lt 32 ] || [[ "$logs$(sudo cat far/met.json far/offered.json)" == *"$kept"* ]]; then
+              echo "::error::a secret or a key was written down, or could not be read"
+              exit 1
+            fi
+          done
+          rights=$(sudo stat -c %a "$(docker volume inspect -f '{{.Mountpoint}}' program)/joined.json")
+          if [ "$rights" != 600 ]; then
+            echo "::error::the key's file can be read with ${rights}"
+            exit 1
+          fi
+      - name: No longer wanted, the program throws its key away and calls no more
+        run: |
+          set -euo pipefail
+          source offer.sh
+          offer true false
+          gone=no
+          for _ in $(seq 1 60); do
+            if docker logs program 2>&1 | grep -c "its key is thrown away" > /dev/null; then
+              gone=yes
+              break
+            fi
+            sleep 1
+          done
+          key=$(sudo jq -r .key "$(docker volume inspect -f '{{.Mountpoint}}' program)/joined.json")
+          if [ "$gone" != yes ] || [ "$key" != null ]; then
+            docker logs program
+            echo "::error::the program did not leave, or kept its key"
+            exit 1
+          fi
+          docker restart --time 5 program
+          sleep 3
+          docker logs program
+          docker logs far
+          for name in program far; do
+            docker stop --time 5 "$name"
+            ended=$(docker inspect -f '{{.State.ExitCode}} {{.State.OOMKilled}}' "$name")
+            if [ "$ended" != "0 false" ]; then
+              echo "::error::told to stop, ${name} ended with '${ended}'"
+              exit 1
+            fi
+          done

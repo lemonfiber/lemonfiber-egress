@@ -13,6 +13,7 @@ use tokio_rustls::TlsAcceptor;
 use super::{sha256, Reaching};
 use crate::line::address::Address;
 use crate::line::fixtures::{loopback, made, vouching, Names, Server, Tested};
+use crate::line::settings::Through;
 use crate::machine::Machine;
 
 const ANSWER: &str = "HTTP/1.1 204 No Content\r\n\r\n";
@@ -36,7 +37,7 @@ fn plainly(
 ) -> Result<Reaching, Box<dyn std::error::Error>> {
     let address = Address::read(&format!("http://{host}:{}", server.at.port()))?;
     let names = Names::standing_for(answers);
-    Ok(Reaching::to(address, Machine::of(this)?, None, names)?)
+    Ok(Reaching::to(address, Machine::of(this)?, None, names)?.through(None)?)
 }
 
 #[tokio::test]
@@ -331,5 +332,39 @@ async fn the_kernel_holds_little_of_whoever_asks_from_the_start() -> Tested {
     let (received, sent) = (taken.recv_buffer_size()?, taken.send_buffer_size()?);
     assert!(received <= 2 * super::BESIDE_RECEIVED, "{received}");
     assert!(sent <= 2 * super::SMALL_SENT, "{sent}");
+    Ok(())
+}
+
+/// What reaches the server on another machine through `server`, which presents the certificate
+/// whose SHA-256 is `pin`.
+fn through(server: &Server, pin: &str) -> Result<Reaching, Box<dyn std::error::Error>> {
+    let address = Address::read("http://media.home:8096/films")?;
+    let through = Through {
+        at: server.at,
+        pin: pin.to_owned(),
+    };
+    let nobody = Names::standing_for(&[]);
+    Ok(Reaching::to(address, Machine::of(&[])?, None, nobody)?.through(Some(&through))?)
+}
+
+#[tokio::test]
+async fn a_place_to_go_through_is_the_only_one_connected_to_and_the_address_is_never_asked(
+) -> Tested {
+    let made = made()?;
+    let pin = sha256(made.cert.der());
+    let encrypting = encrypting(&made, rustls::ALL_VERSIONS)?;
+    let server = Server::presenting(Some(encrypting), ANSWER).await?;
+    let reaching = through(&server, &pin)?;
+    assert!(!reaching.leads_back().await);
+    assert!(answered(&reaching).await?);
+    assert_eq!(reaching.address().authority(), "media.home:8096");
+    assert_eq!(server.heads.all().len(), 1);
+
+    let another = through(&server, &"0".repeat(64))?;
+    assert!(answered(&another).await.is_err());
+    assert_eq!(server.heads.all().len(), 1);
+
+    let itself = through(&server, &pin)?.listening_on(&[server.at.port()]);
+    assert!(itself.leads_back().await);
     Ok(())
 }

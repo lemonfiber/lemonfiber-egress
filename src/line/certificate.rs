@@ -137,17 +137,38 @@ fn bytes(file: &Path) -> io::Result<Vec<u8>> {
 
 /// The certificate and key the PKCS#12 `bytes` holds, where they go together.
 fn certified(bytes: &[u8]) -> Option<CertifiedKey> {
+    let (certificates, key) = chained(bytes)?;
+    let signing = rustls::crypto::aws_lc_rs::sign::any_supported_type(&key).ok()?;
+    let certified = CertifiedKey::new(certificates, signing);
+    certified.keys_match().ok().map(|()| certified)
+}
+
+/// The certificates and the key the PKCS#12 `bytes` holds.
+fn chained(bytes: &[u8]) -> Option<(Vec<CertificateDer<'static>>, PrivateKeyDer<'static>)> {
     let store = KeyStore::from_pkcs12(bytes, PASSWORD, Pkcs12ImportPolicy::Strict).ok()?;
     let (_, chain) = store.private_key_chain()?;
-    let certificates: Vec<CertificateDer<'static>> = chain
+    let certificates = chain
         .certs()
         .iter()
         .map(|certificate| CertificateDer::from(certificate.as_der().to_vec()))
         .collect();
-    let key = PrivateKeyDer::from(PrivatePkcs8KeyDer::from(chain.key().as_der().to_vec()));
-    let signing = rustls::crypto::aws_lc_rs::sign::any_supported_type(&key).ok()?;
-    let certified = CertifiedKey::new(certificates, signing);
-    certified.keys_match().ok().map(|()| certified)
+    let key = PrivatePkcs8KeyDer::from(chain.key().as_der().to_vec());
+    Some((certificates, PrivateKeyDer::from(key)))
+}
+
+/// The certificate in `file`, and its key.
+///
+/// # Errors
+///
+/// Where the file holds no certificate with its key.
+pub(crate) fn held(
+    file: &Path,
+) -> Result<(CertificateDer<'static>, PrivateKeyDer<'static>), String> {
+    let at = file.display();
+    let bytes = bytes(file).map_err(|why| format!("{at} cannot be read: {why}"))?;
+    chained(&bytes)
+        .and_then(|(certificates, key)| Some((certificates.into_iter().next()?, key)))
+        .ok_or_else(|| format!("{at} holds no certificate with its key"))
 }
 
 #[cfg(test)]

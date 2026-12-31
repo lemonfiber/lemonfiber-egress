@@ -30,8 +30,8 @@ use url::Host;
 
 use crate::line::address::Address;
 use crate::line::head::climbs;
-use crate::line::reaching::{server_name, sha256, stands_somewhere, Duplex, Pinned};
-use crate::line::settings::{is_pin, ADDRESS, PIN};
+use crate::line::reaching::{presents, server_name, sha256, stands_somewhere, Duplex, Pinned};
+use crate::line::settings::{is_pin, Through, ADDRESS, PIN};
 use crate::machine::Machine;
 
 /// How long the whole of it may take.
@@ -44,6 +44,7 @@ const MOST: usize = 64 * 1024;
 pub(crate) struct Asking {
     address: Address,
     pin: Option<String>,
+    through: Option<Through>,
     path: String,
 }
 
@@ -73,7 +74,7 @@ impl Asking {
     ///
     /// Which of them cannot be read, never the value handed over.
     pub(crate) fn read(
-        handed: impl Fn(&str) -> Option<String>,
+        handed: impl Fn(&str) -> Option<String> + Copy,
         path: Option<&str>,
     ) -> Result<Self, String> {
         let address = handed(ADDRESS).ok_or_else(|| format!("{ADDRESS} is not set"))?;
@@ -82,6 +83,7 @@ impl Asking {
         if pin.as_deref().is_some_and(|pin| !is_pin(pin)) {
             return Err(format!("{PIN} is not a SHA-256 in lower-case hexadecimal"));
         }
+        let through = Through::read(handed, &address)?;
         let path = path
             .filter(|path| path.starts_with('/') && !climbs(path))
             .filter(|path| path.bytes().all(|byte| byte.is_ascii_graphic()))
@@ -89,6 +91,7 @@ impl Asking {
         Ok(Self {
             address,
             pin,
+            through,
             path: path.to_owned(),
         })
     }
@@ -123,6 +126,14 @@ impl Asking {
         resolver: Arc<dyn Resolver>,
         (roots, besides): (RootCertStore, Machine),
     ) -> Result<Found, String> {
+        if let Some(Through { at, pin }) = self.through.clone() {
+            let stream = presents(at, pin).await.map_err(why)?;
+            return Ok(Found {
+                address: at.ip(),
+                certificate: None,
+                answered: Some(self.answered(Box::new(stream)).await?),
+            });
+        }
         let port = self.address.port();
         let standing: Vec<IpAddr> = match self.address.host() {
             Host::Domain(name) => resolver.addresses(name, port).await?,

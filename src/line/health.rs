@@ -33,6 +33,7 @@ pub(crate) async fn up(
         }
         presents(encrypted, pin)
             .await
+            .map(drop)
             .map_err(|why| format!("no certificate is presented on {encrypted}: {why}"))
     };
     tokio::time::timeout(PATIENCE, asked)

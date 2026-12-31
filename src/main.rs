@@ -12,9 +12,17 @@
 //! and nowhere else until it is told to stop. `egress line health` asks the line in its own
 //! container whether it answers. `egress line ask <path>` asks that one address for one path
 //! once, before the line is put there, and writes what answered.
+//!
+//! Run as `egress far`, it is the stack's end of the connection a program beside a media
+//! server on another machine calls with: it takes that program's calls, and carries over them
+//! what the line asks. `egress far health` asks that end in its own container whether it
+//! answers. Run as `egress join <code>`, it is that program: it listens on nothing, calls the
+//! stack the code names, and carries requests to the one server the code names.
 
+mod far;
 mod health;
 mod hosts;
+mod join;
 mod line;
 mod machine;
 mod tunnel;
@@ -23,6 +31,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::process::ExitCode;
 use std::sync::Arc;
 
+use lemonfiber_far::meeting::{presenting::Presenting, Meeting};
 use line::{
     carrying, certificate, kernel,
     places::Places,
@@ -61,6 +70,12 @@ async fn main() -> ExitCode {
             Some("ask") => line_ask(std::env::args().nth(3).as_deref()).await,
             Some(other) => said(Err(format!("{other:?} is not something it does"))),
         },
+        Some("far") => match std::env::args().nth(2).as_deref() {
+            None => said_by("far", far().await),
+            Some("health") => said_by("far", far_health().await),
+            Some(other) => said_by("far", Err(format!("{other:?} is not something it does"))),
+        },
+        Some("join") => said_by("join", join().await),
         Some(other) => {
             eprintln!("egress: {other:?} is not something it does");
             ExitCode::FAILURE
@@ -104,10 +119,15 @@ async fn carry() -> ExitCode {
 
 /// How the line ended, said where it is a failure.
 fn said(ended: Result<(), String>) -> ExitCode {
+    said_by("line", ended)
+}
+
+/// How what runs as `who` ended, said where it is a failure.
+fn said_by(who: &str, ended: Result<(), String>) -> ExitCode {
     match ended {
         Ok(()) => ExitCode::SUCCESS,
         Err(why) => {
-            eprintln!("line: {why}");
+            eprintln!("{who}: {why}");
             ExitCode::FAILURE
         }
     }
@@ -130,6 +150,7 @@ async fn line() -> Result<(), String> {
         settings.pin,
         Arc::new(lemonfiber_outward::resolve::Lookup),
     )?
+    .through(settings.through.as_ref())?
     .listening_on(&[settings.port, settings.tls_port]);
     if reaching.leads_back().await {
         return Err(format!("{ADDRESS} stands for the line itself"));
@@ -139,8 +160,7 @@ async fn line() -> Result<(), String> {
     let places = Places::default();
     let plain = listening(settings.port).await?;
     let encrypted = listening(settings.tls_port).await?;
-    let mut stopping =
-        signal(SignalKind::terminate()).map_err(|why| format!("it cannot be stopped: {why}"))?;
+    let mut stopping = stopped()?;
     saying(&format!(
         "listening on port {} and, encrypted, on port {}",
         settings.port, settings.tls_port
@@ -189,4 +209,67 @@ async fn listening(port: u16) -> Result<TcpListener, String> {
     TcpListener::bind(at)
         .await
         .map_err(|why| format!("nothing is carried on {at}: {why}"))
+}
+
+/// Take the calls of the program beside the media server, and carry over them what the line
+/// asks, until told to stop.
+async fn far() -> Result<(), String> {
+    let settings = far::Settings::read(handed)?;
+    let (certificate, key) = certificate::held(&settings.certificate)?;
+    let saying: Saying = Arc::new(|said| eprintln!("far: {said}"));
+    let meeting = Meeting::new(
+        (settings.offered, settings.met),
+        Presenting::with(certificate, key)?,
+        (Arc::new(far::now), Arc::new(lemonfiber_random::Os)),
+        Arc::clone(&saying),
+    )
+    .map_err(|why| format!("what it met before cannot be read: {why}"))?;
+    let called = listening(settings.port).await?;
+    let asked = TcpListener::bind(settings.asked)
+        .await
+        .map_err(|why| format!("nothing is carried on {}: {why}", settings.asked))?;
+    let mut stopping = stopped()?;
+    saying(&format!(
+        "called on port {}, and asked by the line on {}",
+        settings.port, settings.asked
+    ));
+    tokio::select! {
+        () = Arc::clone(&meeting).called(called) => {}
+        () = meeting.asked(asked, settings.line) => {}
+        _ = stopping.recv() => {}
+    }
+    Ok(())
+}
+
+/// Whether the stack's end in this container answers on both its ports.
+async fn far_health() -> Result<(), String> {
+    let settings = far::Settings::read(handed)?;
+    let pin = certificate::fingerprint(&settings.certificate)?;
+    let called = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), settings.port);
+    far::up(called, settings.asked, pin).await
+}
+
+/// Call the stack the code names until it no longer wants this program, and then do nothing
+/// until told to stop.
+async fn join() -> Result<(), String> {
+    let handed: Vec<String> = std::env::args().skip(2).collect();
+    let joining = join::Joining::read(&handed)?;
+    let mut stopping = stopped()?;
+    let called = joining.called(
+        std::path::Path::new(join::KEPT),
+        Arc::new(|said| eprintln!("join: {said}")),
+    )?;
+    tokio::select! {
+        () = async {
+            called.call().await;
+            std::future::pending::<()>().await;
+        } => {}
+        _ = stopping.recv() => {}
+    }
+    Ok(())
+}
+
+/// What says that it is to stop.
+fn stopped() -> Result<tokio::signal::unix::Signal, String> {
+    signal(SignalKind::terminate()).map_err(|why| format!("it cannot be stopped: {why}"))
 }
